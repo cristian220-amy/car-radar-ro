@@ -1,0 +1,72 @@
+:root {
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  width: 360px;
+  padding: 14px;
+  background: #0b1120;
+  color: #f1f5f9;
+  font-family: system-ui, -apple-system, Segoe UI, sans-serif;
+  font-size: 13px;
+}
+.top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+}
+h1 { margin: 0; font-size: 17px; letter-spacing: -0.02em; }
+h1 span { color: #10b981; }
+.sub { margin: 2px 0 0; color: #94a3b8; font-size: 11px; }
+.pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 999px;
+}
+.pill.ok { background: #064e3b; color: #6ee7b7; }
+.pill.warn { background: #451a03; color: #fcd34d; }
+.stats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.stat {
+  background: #111c33;
+  border: 1px solid #1e293b;
+  border-radius: 10px;
+  padding: 8px 6px;
+  text-align: center;
+}
+.stat strong { display: block; font-size: 16px; color: #34d399; }
+.stat span { font-size: 10px; color: #94a3b8; }
+.actions { display: flex; gap: 8px; margin-bottom: 8px; }
+.btn {
+  flex: 1;
+  border: none;
+  border-radius: 8px;
+  padding: 9px 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.btn.primary { background: #10b981; color: #052e16; }
+.btn.secondary { background: #1e293b; color: #e2e8f0; border: 1px solid #334155; }
+.msg { min-height: 16px; margin: 4px 0 10px; font-size: 11px; color: #94a3b8; }
+h2 { margin: 0 0 8px; font-size: 12px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.04em; }
+.list { display: flex; flex-direction: column; gap: 8px; max-height: 250px; overflow-y: auto; }
+.card {
+  display: block;
+  text-decoration: none;
+  color: inherit;
+  background: #111c33;
+  border: 1px solid #1e293b;
+  border-radius: 10px;
+  padding: 9px 10px;
+}
+.card:hover { border-color: #10b981; }
+.card-title { font-weight: 600; font-size: 12px; margin-bottom: 4px; }
+.card-meta { display: flex; justify-content: space-between; font-size: 11px; color: #94a3b8; }
+.badge { color: #34d399; font-weight: 700; }

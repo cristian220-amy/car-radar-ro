@@ -1,6 +1,19 @@
 # CarRadar RO
 
-Platformă și motor de monitorizare a anunțurilor auto din România (concept tip *Buy Box*, *Comps* piață locală, filtre *Anti-Samsari / Placeholder Price*, alerte rapide și *Mini-CRM*) — construită de o echipă de 2 dezvoltatori la cost **$0** pentru MVP, cu scop de lansare ulterioară ca SaaS pe abonament.
+Extensie Chrome (Manifest V3) și motor de monitorizare a anunțurilor auto din România — începută cu **OLX.ro** la cost **$0** (fără servere, fără baze de date plătite), cu logică inspirată din fluxul de sourcing auto: *Buy Box*, filtre *Anti-Samsari / Avariate / Placeholder Price*, calculator *Comps piață RO*, urmărire *Scăderi de Preț*, *Mini-CRM* și alerte gratuite pe *Telegram*.
+
+## Cum încarci extensia în Chrome (30 secunde)
+
+1. Deschide `chrome://extensions` în Google Chrome.
+2. Activează **Developer mode** (colțul dreapta-sus).
+3. Apasă **Load unpacked** și selectează folderul `car-radar-ro`.
+4. Intră pe [olx.ro Autoturisme](https://www.olx.ro/auto-masini-moto-ambarcatiuni/autoturisme/) și deschide popup-ul extensiei (**Scanează tab OLX** / **Dashboard**).
+
+## Teste locale (fără `npm install`)
+```bash
+npm run lint
+npm test
+```
 
 ## Configurare rapidă (pentru ambii colegi)
 

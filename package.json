@@ -1,0 +1,11 @@
+{
+  "name": "car-radar-ro",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Extensie Chrome MVP pentru monitorizare oferte auto OLX.ro (Buy Box, Comps, Anti-Samsari, Mini-CRM & Alerte Telegram).",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "lint": "node scripts/check-syntax.mjs"
+  }
+}

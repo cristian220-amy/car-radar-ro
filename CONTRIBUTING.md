@@ -78,6 +78,21 @@ Fiecare mesaj de commit **trebuie** să respecte formatul:
 
 *(Notă: hook-ul `.githooks/pre-push` blochează push-urile accidentale direct pe `main` și blochează orice fișier `.env` urmărit de Git.)*
 
+### 3.1. Reguli Anti-Overwrite (cum evităm să ne suprascriem munca)
+Deoarece repository-ul este privat pe GitHub Free (fără blocare automată pe server), aplicăm strict următoarele reguli:
+1. **Branch separat per coleg:**
+   - `@cristian220-amy`: `feat/cristian-<task>` sau `fix/cristian-<task>`
+   - `@mr-no0b0dy`: `feat/no0b0dy-<task>` sau `fix/no0b0dy-<task>`
+   - Nu da push pe branch-ul deschis de celălalt coleg.
+2. **Împărțire pe fișiere (`.github/CODEOWNERS`):**
+   - Evitați să editați același fișier în același timp. Pentru fișiere comune (`manifest.json`, `src/shared/schema.js`, `TASKS.md`), anunțați înainte și dați merge rapid.
+3. **Sync obligatoriu (`git pull --rebase origin main`):**
+   - Înainte de orice branch nou și imediat după ce un coleg face Merge la un PR în `main`, actualizează-ți codul cu `git fetch origin && git rebase origin/main`.
+4. **Fără `git push --force`:**
+   - Hook-ul `.githooks/pre-push` blochează automat orice push care ar suprascrie commit-uri noi de pe GitHub.
+5. **Rezolvarea conflictelor cu grijă:**
+   - Dacă apare un conflict la merge/rebase, **citește ambele blocuri (`<<<<` / `>>>>`)** și păstrează atât codul tău, cât și codul colegului.
+
 ---
 
 ## 4. Reguli de Tag & Release (Semantic Versioning)

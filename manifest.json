@@ -1,0 +1,46 @@
+{
+  "manifest_version": 3,
+  "name": "CarRadar RO — Monitor Auto OLX",
+  "version": "0.1.0",
+  "description": "Monitorizare inteligentă anunțuri auto pe OLX.ro: filtre Buy Box, detector samsari/preț fals, Comps piață RO, Mini-CRM și alerte Telegram.",
+  "permissions": [
+    "storage",
+    "alarms",
+    "notifications",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://www.olx.ro/*",
+    "https://api.telegram.org/*"
+  ],
+  "background": {
+    "service_worker": "src/background/service-worker.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "src/popup/popup.html",
+    "default_title": "CarRadar RO"
+  },
+  "options_page": "src/dashboard/dashboard.html",
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.olx.ro/*"
+      ],
+      "js": [
+        "src/content/olx-content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "src/shared/*.js"
+      ],
+      "matches": [
+        "https://www.olx.ro/*"
+      ]
+    }
+  ]
+}
