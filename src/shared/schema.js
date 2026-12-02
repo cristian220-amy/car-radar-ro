@@ -2,6 +2,8 @@
  * Unified data schemas and defaults for CarRadar RO (OLX MVP).
  */
 
+import { detectBrandModel } from './car-catalog.js';
+
 export const LEAD_STATUSES = [
   'nou',
   'de_sunat',
@@ -14,9 +16,10 @@ export const LEAD_STATUSES = [
 export const DEFAULT_SETTINGS = {
   eurRateRon: 5.0,
   pollMinutes: 3,
+  extraPages: 2,
   rarCostEur: 250,
   prepCostEur: 300,
-  minDiscountPct: 10,
+  minDiscountPct: 12,
   telegramBotToken: '',
   telegramChatId: '',
   telegramEnabled: false,
@@ -73,11 +76,17 @@ export function normalizeListing(raw, eurRateRon = 5.0) {
   const currency = String(raw.currency || 'EUR').toUpperCase() === 'LEI' ? 'RON' : String(raw.currency || 'EUR').toUpperCase();
   const rawPrice = typeof raw.price === 'number' && Number.isFinite(raw.price) ? raw.price : null;
   const priceEur = typeof raw.priceEur === 'number' ? raw.priceEur : toEur(rawPrice, currency, eurRateRon);
+  const title = String(raw.title || '').trim();
+  const bm = raw.brand
+    ? { brand: raw.brand, model: raw.model || null }
+    : detectBrandModel(title, raw.modelParam || '');
 
   return {
     id: String(raw.id || ''),
     source: 'olx',
-    title: String(raw.title || '').trim(),
+    title,
+    brand: bm?.brand || null,
+    model: bm?.model || null,
     description: String(raw.description || '').trim(),
     price: rawPrice,
     currency,
@@ -87,11 +96,15 @@ export function normalizeListing(raw, eurRateRon = 5.0) {
     mileageKm: typeof raw.mileageKm === 'number' && Number.isFinite(raw.mileageKm) ? Math.round(raw.mileageKm) : null,
     fuel: raw.fuel ? String(raw.fuel).toLowerCase() : null,
     transmission: raw.transmission ? String(raw.transmission).toLowerCase() : null,
+    engineCc: typeof raw.engineCc === 'number' && Number.isFinite(raw.engineCc) ? raw.engineCc : null,
+    enginePower: typeof raw.enginePower === 'number' && Number.isFinite(raw.enginePower) ? raw.enginePower : null,
     location: String(raw.location || '').trim(),
     url: String(raw.url || '').trim(),
     imageUrl: String(raw.imageUrl || '').trim(),
     sellerName: String(raw.sellerName || '').trim(),
-    isBusiness: Boolean(raw.isBusiness),
+    sellerType: raw.sellerType || (raw.isBusiness ? 'dealer' : null),
+    isBusiness: Boolean(raw.isBusiness || raw.sellerType === 'dealer'),
+    notACar: Boolean(raw.notACar),
     vin: raw.vin ? String(raw.vin).trim().toUpperCase() : '',
     postedAt: raw.postedAt || now,
     fetchedAt: raw.fetchedAt || now

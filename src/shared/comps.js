@@ -1,5 +1,6 @@
 /**
- * Romanian Market Comparables (Comps), valuation, and deal-scoring engine.
+ * Romanian Market Comparables (Comps), tiered median/trimmed-mean fair price,
+ * and deal-scoring engine (integrating olx-masini-filtru statistical logic).
  */
 
 import { detectRiskSignals, isPlaceholderPrice, normalizeText } from './filters.js';
@@ -11,7 +12,46 @@ const STOP_WORDS = new Set([
 ]);
 
 /**
- * Extract vehicle identity tokens (brand/model hints) from a listing title.
+ * Compute median of numeric values.
+ * @param {number[]} values
+ * @returns {number|null}
+ */
+export function median(values) {
+  if (!Array.isArray(values) || values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1
+    ? sorted[mid]
+    : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
+}
+
+/**
+ * Compute arithmetic mean of numeric values.
+ * @param {number[]} values
+ * @returns {number|null}
+ */
+export function mean(values) {
+  if (!Array.isArray(values) || values.length === 0) return null;
+  const sum = values.reduce((acc, n) => acc + n, 0);
+  return Math.round(sum / values.length);
+}
+
+/**
+ * Compute trimmed mean (removing top/bottom extremes) to prevent outliers from skewing the average.
+ * @param {number[]} values
+ * @param {number} trimRatio
+ * @returns {number|null}
+ */
+export function trimmedMean(values, trimRatio = 0.1) {
+  if (!Array.isArray(values) || values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const trimCount = sorted.length >= 5 ? Math.max(1, Math.floor(sorted.length * trimRatio)) : 0;
+  const sliced = sorted.slice(trimCount, sorted.length - trimCount);
+  return mean(sliced.length ? sliced : sorted);
+}
+
+/**
+ * Extract vehicle identity tokens from a title when catalog brand/model is missing.
  * @param {string} title
  * @returns {string[]}
  */
@@ -24,26 +64,101 @@ export function extractModelTokens(title) {
     .slice(0, 4);
 }
 
-function median(sorted) {
-  if (sorted.length === 0) return null;
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 1
-    ? sorted[mid]
-    : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
+function sameCarModel(a, b) {
+  if (a.brand && a.model && b.brand && b.model) {
+    return a.brand === b.brand && a.model === b.model;
+  }
+  const tokA = extractModelTokens(a.title);
+  const tokB = new Set(extractModelTokens(b.title));
+  if (tokA.length === 0 || tokB.size === 0) return false;
+  const minHits = tokA.length >= 2 ? 2 : 1;
+  let hits = 0;
+  for (const t of tokA) if (tokB.has(t)) hits += 1;
+  return hits >= minHits;
 }
 
-function tokenOverlapCount(tokensA, tokensB) {
-  if (tokensA.length === 0 || tokensB.length === 0) return 0;
-  const setB = new Set(tokensB);
-  let hits = 0;
-  for (const tok of tokensA) {
-    if (setB.has(tok)) hits += 1;
-  }
-  return hits;
+function similarKm(a, b) {
+  return Boolean(
+    typeof a.mileageKm === 'number' && a.mileageKm > 0 &&
+    typeof b.mileageKm === 'number' && b.mileageKm > 0 &&
+    b.mileageKm >= a.mileageKm * 0.6 &&
+    b.mileageKm <= a.mileageKm * 1.4
+  );
+}
+
+function similarYear(a, b, tolerance = 1) {
+  return Boolean(
+    typeof a.year === 'number' &&
+    typeof b.year === 'number' &&
+    Math.abs(b.year - a.year) <= tolerance
+  );
 }
 
 /**
- * Compute comparable market prices and profit potential for a target car listing.
+ * Compute aggregate stats across a cleaned comparison pool.
+ * @param {object[]} listings
+ * @returns {{count: number, medianEur: number|null, meanEur: number|null, trimmedMeanEur: number|null, medianYear: number|null, medianKm: number|null, withCompleteData: number}}
+ */
+export function computePoolStats(listings) {
+  const valid = (listings || []).filter(
+    (item) => item && !item.notACar && typeof item.priceEur === 'number' && !isPlaceholderPrice(item.priceEur)
+  );
+  const prices = valid.map((i) => i.priceEur);
+  const years = valid.filter((i) => typeof i.year === 'number').map((i) => i.year);
+  const kms = valid.filter((i) => typeof i.mileageKm === 'number').map((i) => i.mileageKm);
+  const withCompleteData = valid.filter((i) => typeof i.year === 'number' && typeof i.mileageKm === 'number').length;
+
+  return {
+    count: valid.length,
+    medianEur: median(prices),
+    meanEur: mean(prices),
+    trimmedMeanEur: trimmedMean(prices),
+    medianYear: median(years),
+    medianKm: median(kms),
+    withCompleteData
+  };
+}
+
+/**
+ * Select the highest-precision comparable pool using tiered fallbacks from olx-masini-filtru.
+ * @param {object} target
+ * @param {object[]} cleanPool
+ * @returns {{pool: object[], tier: string}}
+ */
+function selectComparablePool(target, cleanPool) {
+  const others = cleanPool.filter((o) => o.id !== target.id);
+
+  // Tier 0a: Same model + year (±2) + km (±40%)
+  if (target.year && target.mileageKm) {
+    const tier0a = others.filter((o) => sameCarModel(target, o) && similarYear(target, o, 2) && similarKm(target, o));
+    if (tier0a.length >= 3) return { pool: tier0a, tier: 'model_year_km' };
+  }
+
+  // Tier 0b: Same model + year (±2)
+  const tier0b = others.filter((o) => sameCarModel(target, o) && (!target.year || !o.year || similarYear(target, o, 2)));
+  if (tier0b.length >= 2) return { pool: tier0b, tier: 'model_year' };
+
+  // Tier 1: Same year (±1) + similar km (±40%) across category
+  if (target.year && target.mileageKm) {
+    const tier1 = others.filter((o) => similarYear(target, o, 1) && similarKm(target, o));
+    if (tier1.length >= 2) return { pool: tier1, tier: 'year_km' };
+  }
+
+  // Tier 2: Same year (±1)
+  if (target.year) {
+    const tier2 = others.filter((o) => similarYear(target, o, 1));
+    if (tier2.length >= 2) return { pool: tier2, tier: 'year_only' };
+  }
+
+  // Tier 3: Global pool fallback
+  if (others.length >= 2) return { pool: others, tier: 'global_fallback' };
+
+  return { pool: others, tier: 'insufficient' };
+}
+
+/**
+ * Compute comparable market prices (median + mean), score (1-10 & 0-100),
+ * and net Romanian resale margin for a listing.
  * @param {object} target
  * @param {object[]} allListings
  * @param {object} settings
@@ -52,69 +167,75 @@ function tokenOverlapCount(tokensA, tokensB) {
 export function computeComps(target, allListings, settings = {}) {
   const rarCost = Number(settings.rarCostEur ?? 250);
   const prepCost = Number(settings.prepCostEur ?? 300);
-  const minDiscountPct = Number(settings.minDiscountPct ?? 10);
+  const minDiscountPct = Number(settings.minDiscountPct ?? 12);
+  const nowYear = new Date().getFullYear();
 
-  if (typeof target.priceEur !== 'number' || isPlaceholderPrice(target.priceEur)) {
+  if (!target || target.notACar || typeof target.priceEur !== 'number' || isPlaceholderPrice(target.priceEur)) {
     return {
       label: 'INSUFFICIENT_COMPS',
+      tier: 'insufficient',
       sampleSize: 0,
       confidence: 'none',
       estimatedMarketEur: null,
+      meanMarketEur: null,
+      rawMeanEur: null,
       lowMarketEur: null,
       highMarketEur: null,
       diffEur: null,
       discountPct: null,
       estimatedProfitEur: null,
+      pricePerYearEur: null,
+      suspect: false,
+      dealScore10: 1,
       dealScore: 0
     };
   }
 
-  const targetTokens = extractModelTokens(target.title);
-  const minOverlap = targetTokens.length >= 2 ? 2 : 1;
-
-  const candidates = allListings.filter((item) => {
-    if (!item || item.id === target.id) return false;
+  const cleanPool = (allListings || []).filter((item) => {
+    if (!item || item.notACar) return false;
     if (typeof item.priceEur !== 'number' || isPlaceholderPrice(item.priceEur)) return false;
-    const signals = detectRiskSignals(item);
-    if (signals.isDamaged) return false;
-
-    const overlap = tokenOverlapCount(targetTokens, extractModelTokens(item.title));
-    if (overlap < minOverlap) return false;
-
-    if (typeof target.year === 'number' && typeof item.year === 'number') {
-      if (Math.abs(target.year - item.year) > 2) return false;
-    }
-
-    if (typeof target.mileageKm === 'number' && typeof item.mileageKm === 'number') {
-      if (Math.abs(target.mileageKm - item.mileageKm) > 60000) return false;
-    }
-
-    return true;
+    return !detectRiskSignals(item).isDamaged;
   });
 
-  if (candidates.length < 2) {
+  const poolStats = computePoolStats(cleanPool);
+  const { pool, tier } = selectComparablePool(target, cleanPool);
+
+  if (pool.length < 2) {
     return {
       label: 'INSUFFICIENT_COMPS',
-      sampleSize: candidates.length,
+      tier: 'insufficient',
+      sampleSize: pool.length,
       confidence: 'low',
       estimatedMarketEur: null,
+      meanMarketEur: null,
+      rawMeanEur: null,
       lowMarketEur: null,
       highMarketEur: null,
       diffEur: null,
       discountPct: null,
       estimatedProfitEur: null,
+      pricePerYearEur: target.year ? Math.round(target.priceEur / Math.max(1, nowYear - target.year)) : null,
+      suspect: false,
+      dealScore10: 5,
       dealScore: 30
     };
   }
 
-  const prices = candidates.map((c) => c.priceEur).sort((a, b) => a - b);
+  const prices = pool.map((c) => c.priceEur).sort((a, b) => a - b);
   const estimatedMarketEur = median(prices);
+  const meanMarketEur = trimmedMean(prices);
+  const rawMeanEur = mean(prices);
   const lowMarketEur = prices[Math.floor(prices.length * 0.25)] ?? prices[0];
   const highMarketEur = prices[Math.min(prices.length - 1, Math.floor(prices.length * 0.75))];
 
   const diffEur = estimatedMarketEur - target.priceEur;
   const discountPct = Number(((diffEur / estimatedMarketEur) * 100).toFixed(1));
+  const deltaFromFairPct = -discountPct;
   const estimatedProfitEur = Math.round(diffEur - rarCost - prepCost);
+  const suspect = target.priceEur <= estimatedMarketEur * 0.5;
+  const pricePerYearEur = target.year
+    ? Math.round(target.priceEur / Math.max(1, nowYear - target.year))
+    : null;
 
   let label = 'FAIR';
   if (discountPct >= minDiscountPct) {
@@ -123,23 +244,43 @@ export function computeComps(target, allListings, settings = {}) {
     label = 'OVER_MARKET';
   }
 
-  const confidence = candidates.length >= 8 ? 'high' : candidates.length >= 3 ? 'medium' : 'low';
+  // Score 1-10 combining price vs fair (60%) + km vs median (20%) + year vs median (20%)
+  let discountScore = Math.max(1, Math.min(10, 5 - deltaFromFairPct / 6));
+  let kmScore = 5;
+  if (target.mileageKm && poolStats.medianKm) {
+    kmScore = Math.max(1, Math.min(10, 5 + ((poolStats.medianKm - target.mileageKm) / poolStats.medianKm) * 5));
+  }
+  let yearScore = 5;
+  if (target.year && poolStats.medianYear) {
+    yearScore = Math.max(1, Math.min(10, 5 + (target.year - poolStats.medianYear) * 1.2));
+  }
+  const dealScore10 = Math.max(1, Math.min(10, Math.round(0.6 * discountScore + 0.2 * kmScore + 0.2 * yearScore)));
+
   const risk = detectRiskSignals(target);
-  let dealScore = 50 + Math.round(discountPct * 2);
-  if (!risk.isDealer) dealScore += 8;
-  if (risk.isDamaged) dealScore -= 40;
-  dealScore = Math.max(0, Math.min(100, dealScore));
+  let dealScore = Math.round(dealScore10 * 10);
+  if (!risk.isDealer) dealScore = Math.min(100, dealScore + 5);
+  if (risk.isDamaged) dealScore = Math.max(0, dealScore - 40);
+
+  const confidence = tier === 'global_fallback'
+    ? 'low'
+    : pool.length >= 8 ? 'high' : pool.length >= 3 ? 'medium' : 'low';
 
   return {
     label,
-    sampleSize: candidates.length,
+    tier,
+    sampleSize: pool.length,
     confidence,
     estimatedMarketEur,
+    meanMarketEur,
+    rawMeanEur,
     lowMarketEur,
     highMarketEur,
     diffEur,
     discountPct,
     estimatedProfitEur,
+    pricePerYearEur,
+    suspect,
+    dealScore10,
     dealScore
   };
 }

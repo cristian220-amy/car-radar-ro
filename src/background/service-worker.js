@@ -5,8 +5,9 @@
  */
 
 import { DEFAULT_BUYBOX, DEFAULT_SETTINGS } from '../shared/schema.js';
+import { markNonCars } from '../shared/car-catalog.js';
 import { evaluateBuyBox } from '../shared/filters.js';
-import { computeComps } from '../shared/comps.js';
+import { computeComps, computePoolStats } from '../shared/comps.js';
 import { mergeListings } from '../shared/dedup.js';
 import { formatTelegramAlert, sendTelegramMessage } from '../shared/telegram.js';
 
@@ -42,19 +43,20 @@ async function syncAlarm(settings) {
   }
 }
 
-function enrichAllListings(listingsById, buyBox, settings) {
-  const all = Object.values(listingsById);
+function enrichAllListings(listingsById, buyBox, settings, extraPool = []) {
+  const marked = markNonCars(Object.values(listingsById), true);
+  const comparisonPool = marked.concat(Array.isArray(extraPool) ? extraPool : []);
   const enriched = {};
-  for (const item of all) {
+  for (const item of marked) {
     const evaluation = evaluateBuyBox(item, buyBox);
-    const comp = computeComps(item, all, settings);
+    const comp = computeComps(item, comparisonPool, settings);
     enriched[item.id] = {
       ...item,
       evaluation,
       comp
     };
   }
-  return enriched;
+  return { enriched, poolStats: computePoolStats(comparisonPool) };
 }
 
 async function notifyOpportunities(newLeads, priceDrops, enrichedMap, settings) {
@@ -97,10 +99,10 @@ async function notifyOpportunities(newLeads, priceDrops, enrichedMap, settings) 
   }
 }
 
-async function handleIngestListings(incoming) {
+async function handleIngestListings(incoming, extraPool = []) {
   const { settings, buyBox, listingsById, scanStats } = await getState();
   const { nextById, newLeads, priceDrops } = mergeListings(listingsById, incoming || []);
-  const enriched = enrichAllListings(nextById, buyBox, settings);
+  const { enriched, poolStats } = enrichAllListings(nextById, buyBox, settings, extraPool);
 
   // Cap stored listings at 600 most recent to keep storage fast and lightweight
   const sortedEntries = Object.values(enriched)
@@ -111,7 +113,8 @@ async function handleIngestListings(incoming) {
   const nextStats = {
     ...scanStats,
     lastScanAt: new Date().toISOString(),
-    totalScans: (scanStats.totalScans || 0) + 1
+    totalScans: (scanStats.totalScans || 0) + 1,
+    poolStats
   };
 
   await chrome.storage.local.set({
@@ -125,6 +128,7 @@ async function handleIngestListings(incoming) {
     ingested: incoming?.length || 0,
     newLeads: newLeads.length,
     priceDrops: priceDrops.length,
+    poolStats,
     items: pruned
   };
 }
@@ -158,7 +162,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         break;
       }
       case 'INGEST_LISTINGS': {
-        const result = await handleIngestListings(message.listings || []);
+        const result = await handleIngestListings(message.listings || [], message.extraPool || []);
         sendResponse(result);
         break;
       }
@@ -178,10 +182,10 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       case 'SAVE_BUYBOX': {
         const { settings, listingsById } = await getState();
         const nextBuyBox = { ...DEFAULT_BUYBOX, ...(message.buyBox || {}) };
-        const reEvaluated = enrichAllListings(listingsById, nextBuyBox, settings);
+        const { enriched } = enrichAllListings(listingsById, nextBuyBox, settings);
         await chrome.storage.local.set({
           [STORAGE_KEYS.BUYBOX]: nextBuyBox,
-          [STORAGE_KEYS.LISTINGS]: reEvaluated
+          [STORAGE_KEYS.LISTINGS]: enriched
         });
         sendResponse({ ok: true, buyBox: nextBuyBox });
         break;
@@ -189,10 +193,10 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       case 'SAVE_SETTINGS': {
         const { buyBox, listingsById } = await getState();
         const nextSettings = { ...DEFAULT_SETTINGS, ...(message.settings || {}) };
-        const reEvaluated = enrichAllListings(listingsById, buyBox, nextSettings);
+        const { enriched } = enrichAllListings(listingsById, buyBox, nextSettings);
         await chrome.storage.local.set({
           [STORAGE_KEYS.SETTINGS]: nextSettings,
-          [STORAGE_KEYS.LISTINGS]: reEvaluated
+          [STORAGE_KEYS.LISTINGS]: enriched
         });
         await syncAlarm(nextSettings);
         sendResponse({ ok: true, settings: nextSettings });

@@ -1,6 +1,6 @@
 /**
  * CarRadar RO — Content Script for OLX.ro.
- * Reads live search cards and listing detail pages without aggressive scraping,
+ * Reads live search cards + optional extra pages pool for accurate median/mean comps,
  * overlays deal badges, and provides quick Save-to-CRM & RAR Auto-Pass actions.
  */
 
@@ -9,6 +9,10 @@
 
   const BADGE_CLASS = 'carradar-ro-badge';
   const PANEL_ID = 'carradar-ro-detail-panel';
+  const EXTRA_POOL_TTL_MS = 5 * 60 * 1000;
+
+  let extraPoolCache = { baseUrl: null, pool: [], fetchedAt: 0 };
+  let extraFetchInFlight = null;
 
   function isChallengePage() {
     const bodyText = document.body?.innerText || '';
@@ -19,13 +23,64 @@
     return false;
   }
 
+  function baseSearchUrl() {
+    const u = new URL(window.location.href);
+    u.searchParams.delete('page');
+    return u.toString();
+  }
+
+  function isExtraPoolFresh(base) {
+    return extraPoolCache.baseUrl === base && Date.now() - extraPoolCache.fetchedAt < EXTRA_POOL_TTL_MS;
+  }
+
+  async function fetchExtraPages(base, maxPages, eurRate) {
+    const pool = [];
+    const cap = Math.min(5, Math.max(0, Number(maxPages) || 0));
+    for (let p = 2; p <= cap + 1; p += 1) {
+      try {
+        const u = new URL(base);
+        u.searchParams.set('page', String(p));
+        const res = await fetch(u.toString(), { credentials: 'include' });
+        if (!res.ok) break;
+        const html = await res.text();
+        if (parser.detectBotChallenge(html)) {
+          chrome.runtime.sendMessage({ type: 'BOT_CHALLENGE_DETECTED' });
+          break;
+        }
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        let items = parser.parseOlxDomCards(doc, eurRate);
+        if (items.length === 0) items = parser.parsePrerenderedState(html, eurRate);
+        if (items.length === 0) break;
+        pool.push(...items);
+      } catch {
+        break;
+      }
+    }
+    return pool;
+  }
+
+  function ensureExtraPool(maxPages, eurRate) {
+    if (!maxPages || maxPages <= 0) return;
+    const base = baseSearchUrl();
+    if (isExtraPoolFresh(base) || extraFetchInFlight === base) return;
+    extraFetchInFlight = base;
+    fetchExtraPages(base, maxPages, eurRate)
+      .then((pool) => {
+        extraPoolCache = { baseUrl: base, pool, fetchedAt: Date.now() };
+      })
+      .finally(() => {
+        if (extraFetchInFlight === base) extraFetchInFlight = null;
+        if (baseSearchUrl() === base) scanCurrentPage();
+      });
+  }
+
   function createBadgeElement(item) {
     const el = document.createElement('span');
     el.className = BADGE_CLASS;
 
     const comp = item.comp || {};
     const evalRes = item.evaluation || {};
-    let label = `Scor ${comp.dealScore ?? 50}`;
+    let label = `Scor ${comp.dealScore10 ?? 5}/10`;
     let bg = '#1e293b';
     let color = '#e2e8f0';
     let border = 'rgba(148, 163, 184, 0.35)';
@@ -35,13 +90,19 @@
       bg = '#3f1d24';
       color = '#fda4af';
       border = '#be123c';
+    } else if (comp.suspect) {
+      label = `⚠ Preț suspect (-${comp.discountPct}%)`;
+      bg = '#451a03';
+      color = '#fcd34d';
+      border = '#d97706';
     } else if (comp.label === 'UNDER_MARKET') {
-      label = `Sub piață -${comp.discountPct}% (${comp.estimatedProfitEur >= 0 ? '+' : ''}${comp.estimatedProfitEur} €)`;
+      const sign = comp.estimatedProfitEur >= 0 ? '+' : '';
+      label = `▼ -${comp.discountPct}% · Med ${comp.estimatedMarketEur}€ (${sign}${comp.estimatedProfitEur}€) · ${comp.dealScore10}/10`;
       bg = '#064e3b';
       color = '#6ee7b7';
       border = '#10b981';
     } else if (comp.label === 'OVER_MARKET') {
-      label = `Peste piață +${Math.abs(comp.discountPct)}%`;
+      label = `+${Math.abs(comp.discountPct)}% peste piață`;
       bg = '#451a03';
       color = '#fcd34d';
       border = '#d97706';
@@ -50,6 +111,14 @@
       bg = '#064e3b';
       color = '#6ee7b7';
       border = '#10b981';
+    } else if (comp.estimatedMarketEur) {
+      label = `Med ${comp.estimatedMarketEur}€ · Scor ${comp.dealScore10}/10`;
+    }
+
+    if (item.sellerType === 'dealer') {
+      label += ' · Dealer';
+    } else if (item.sellerType === 'private') {
+      label += ' · Privat';
     }
 
     el.textContent = `CarRadar: ${label}`;
@@ -69,7 +138,7 @@
   }
 
   function injectSearchBadges(enrichedMap) {
-    const cards = document.querySelectorAll('[data-cy="l-card"]');
+    const cards = document.querySelectorAll('div[data-cy="l-card"], [data-testid="l-card"], div[data-cy="ad-card"]');
     for (const card of cards) {
       const link = card.querySelector('a[href*="/d/oferta/"]');
       if (!link) continue;
@@ -81,7 +150,7 @@
       if (old) old.remove();
 
       const badge = createBadgeElement(enriched);
-      const priceEl = card.querySelector('[data-testid="ad-price"]');
+      const priceEl = card.querySelector('[data-testid="ad-price"], [data-cy="ad-price"]');
       if (priceEl && priceEl.parentElement) {
         priceEl.parentElement.appendChild(badge);
       } else {
@@ -101,7 +170,7 @@
       bottom: '20px',
       right: '20px',
       zIndex: '99999',
-      width: '320px',
+      width: '340px',
       backgroundColor: '#0f172a',
       color: '#f8fafc',
       border: '1px solid #334155',
@@ -125,21 +194,33 @@
     header.append(brand, closeBtn);
 
     const summary = document.createElement('div');
-    summary.style.marginBottom = '10px';
+    summary.style.marginBottom = '8px';
     if (comp?.estimatedMarketEur) {
       const sign = comp.estimatedProfitEur >= 0 ? '+' : '';
-      summary.textContent = `Piață estimată: ~${comp.estimatedMarketEur.toLocaleString('ro-RO')} € (${comp.sampleSize} comps) • Marjă est.: ${sign}${comp.estimatedProfitEur} € • Scor: ${comp.dealScore}/100`;
+      summary.textContent = `Mediană piață: ${comp.estimatedMarketEur.toLocaleString('ro-RO')} € | Medie: ${comp.meanMarketEur?.toLocaleString('ro-RO') ?? '—'} € (${comp.sampleSize} comps, ${comp.tier})`;
     } else {
-      summary.textContent = `Preț cerut: ${listing.priceEur ? `${listing.priceEur} €` : 'N/A'} • Scanează mai multe căutări OLX pentru Comps exacte.`;
+      summary.textContent = `Preț cerut: ${listing.priceEur ? `${listing.priceEur} €` : 'N/A'} • Scanează o căutare OLX pentru Comps.`;
+    }
+
+    const metrics = document.createElement('div');
+    metrics.style.fontSize = '12px';
+    metrics.style.marginBottom = '8px';
+    metrics.style.color = '#cbd5e1';
+    if (comp?.estimatedMarketEur) {
+      const sign = comp.estimatedProfitEur >= 0 ? '+' : '';
+      const perYr = comp.pricePerYearEur ? ` · ${comp.pricePerYearEur} €/an` : '';
+      metrics.textContent = `Marjă est.: ${sign}${comp.estimatedProfitEur} € · Scor: ${comp.dealScore10}/10 (${comp.dealScore}/100)${perYr}`;
     }
 
     const riskLine = document.createElement('div');
     riskLine.style.fontSize = '12px';
     riskLine.style.marginBottom = '10px';
-    riskLine.style.color = evaluation.pass ? '#34d399' : '#fda4af';
-    riskLine.textContent = evaluation.pass
-      ? '✓ Trece filtrele Buy Box'
-      : `⚠ Filtrat: ${evaluation.reasons.join(', ')}`;
+    riskLine.style.color = comp?.suspect ? '#fcd34d' : evaluation.pass ? '#34d399' : '#fda4af';
+    riskLine.textContent = comp?.suspect
+      ? '⚠ Preț suspect (sub 50% din piață — verifică atent)'
+      : evaluation.pass
+        ? `✓ Trece filtrele Buy Box${listing.sellerType ? ` (${listing.sellerType})` : ''}`
+        : `⚠ Filtrat: ${evaluation.reasons.join(', ')}`;
 
     const actions = document.createElement('div');
     Object.assign(actions.style, { display: 'flex', gap: '8px' });
@@ -173,7 +254,7 @@
     });
 
     actions.append(saveBtn, rarLink);
-    panel.append(header, summary, riskLine, actions);
+    panel.append(header, summary, metrics, riskLine, actions);
     document.body.appendChild(panel);
   }
 
@@ -182,6 +263,7 @@
 
     const stateRes = await chrome.runtime.sendMessage({ type: 'GET_STATE' });
     const eurRate = stateRes?.settings?.eurRateRon || 5.0;
+    const extraPages = stateRes?.settings?.extraPages ?? 2;
     const url = window.location.href;
 
     if (url.includes('/d/oferta/')) {
@@ -200,10 +282,13 @@
     }
 
     if (listings.length > 0) {
-      const res = await chrome.runtime.sendMessage({ type: 'INGEST_LISTINGS', listings });
+      const base = baseSearchUrl();
+      const extraPool = isExtraPoolFresh(base) ? extraPoolCache.pool : [];
+      const res = await chrome.runtime.sendMessage({ type: 'INGEST_LISTINGS', listings, extraPool });
       if (res?.ok && res.items) {
         injectSearchBadges(res.items);
       }
+      ensureExtraPool(extraPages, eurRate);
       return { ok: true, mode: 'search', count: listings.length, newLeads: res?.newLeads || 0 };
     }
 
@@ -218,7 +303,6 @@
     return false;
   });
 
-  // Gentle initial scan after page load
   setTimeout(() => {
     scanCurrentPage();
   }, 1200);
