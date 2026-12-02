@@ -13,15 +13,15 @@
 
 ## Faza 1 — Motorul de Căutare & Alerte OLX (\$0 MVP)
 
-### Rol A — Motor Căutare, Parser OLX & Alerte (`area:engine`)
+### Rol A — `@cristian220-amy` · Motor Căutare, Parser OLX & Alerte (`area:engine`)
 - [x] **#1 [Motor]** Schema `CarListing` + deduplicare + tracker `price_history` (`src/shared/schema.js`, `src/shared/dedup.js`)
 - [x] **#2 [OLX & Alerte]** Parser DOM + `__PRERENDERED_STATE__`, Service Worker + alerte gratuite Telegram (`src/shared/olx-parser.js`, `src/shared/telegram.js`)
-- [ ] **#2b [Calibrare OLX Live]** Testare pe 10+ căutări reale OLX.ro și rafinare parsare parametri (combustibil, cutie, VIN)
+- [ ] **#2b [Calibrare OLX Live]** Testare pe 10+ căutări reale OLX.ro și rafinare parsare parametri (combustibil, cutie, VIN) — branch sugerat: `feat/cristian-olx-tuning`
 
-### Rol B — Buy Box Filters, Comps & Interfață (`area:ui` / `area:ext`)
+### Rol B — `@mr-no0b0dy` · Buy Box Filters, Comps & Interfață (`area:ui` / `area:ext`)
 - [x] **#3 [Buy Box & Anti-Zgomot]** Motor filtre Buy Box + Placeholder Price + Anti-Samsar/Avariat (`src/shared/filters.js`)
 - [x] **#4 [Comps & UI]** Evaluator Comps România, Popup, Dashboard & Mini-CRM (`src/shared/comps.js`, `src/dashboard/`, `src/popup/`)
-- [ ] **#4b [UI & Testare Live]** Îmbunătățire design propriu, export CSV din CRM și calibrare costuri RAR/pregătire
+- [ ] **#4b [UI & Testare Live]** Îmbunătățire design propriu, export CSV din CRM și calibrare costuri RAR/pregătire — branch sugerat: `feat/no0b0dy-ui-polish`
 
 ---
 

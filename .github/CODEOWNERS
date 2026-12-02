@@ -1,0 +1,21 @@
+# Împărțirea zonelor de cod între colegi (Anti-Overwrite)
+# Regula de bază: fiecare editează zona lui pe branch separat; fișierele comune se modifică prin PR mic.
+
+# Rol A — Motor OLX, Deduplicare, Alerte Telegram & Service Worker
+/src/shared/olx-parser.js       @cristian220-amy
+/src/shared/dedup.js            @cristian220-amy
+/src/shared/telegram.js         @cristian220-amy
+/src/background/                @cristian220-amy
+
+# Rol B — Filtre Buy Box, Comps România, Interfață & Mini-CRM
+/src/shared/filters.js          @mr-no0b0dy
+/src/shared/comps.js            @mr-no0b0dy
+/src/content/                   @mr-no0b0dy
+/src/popup/                     @mr-no0b0dy
+/src/dashboard/                 @mr-no0b0dy
+
+# Fișiere comune (anunță colegul înainte și fă PR rapid)
+/manifest.json                  @cristian220-amy @mr-no0b0dy
+/package.json                   @cristian220-amy @mr-no0b0dy
+/src/shared/schema.js           @cristian220-amy @mr-no0b0dy
+/TASKS.md                       @cristian220-amy @mr-no0b0dy
