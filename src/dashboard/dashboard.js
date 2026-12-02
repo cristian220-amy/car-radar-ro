@@ -18,14 +18,34 @@ function buildOfferDraft(item) {
   return `Salut! Am văzut anunțul pentru ${item.title}. Dacă mașina este în regulă la verificare și actele sunt pe loc, pot oferi ${offer} € cu plata imediată.`;
 }
 
+function populateBrandFilter(items) {
+  const select = document.getElementById('feed-brand');
+  const prev = select.value || 'all';
+  const brands = [...new Set(items.map((x) => x.brand).filter(Boolean))].sort();
+  select.replaceChildren();
+  const allOpt = document.createElement('option');
+  allOpt.value = 'all';
+  allOpt.textContent = 'Toate mărcile';
+  select.appendChild(allOpt);
+  for (const b of brands) {
+    const opt = document.createElement('option');
+    opt.value = b;
+    opt.textContent = b;
+    if (b === prev) opt.selected = true;
+    select.appendChild(opt);
+  }
+}
+
 function renderFeed() {
   const grid = document.getElementById('feed-grid');
   grid.replaceChildren();
   const query = document.getElementById('feed-search').value.trim().toLowerCase();
+  const brandFilter = document.getElementById('feed-brand').value || 'all';
   const sortMode = document.getElementById('feed-sort').value;
 
   let items = Object.values(currentState?.listingsById || {});
   items = items.filter((item) => {
+    if (brandFilter !== 'all' && item.brand !== brandFilter) return false;
     if (activeFilter === 'passing' && !item.evaluation?.pass) return false;
     if (activeFilter === 'under_market' && (!item.evaluation?.pass || item.comp?.label !== 'UNDER_MARKET')) return false;
     if (activeFilter === 'drops' && !item.lastDrop) return false;
@@ -268,6 +288,7 @@ async function loadState() {
   const res = await chrome.runtime.sendMessage({ type: 'GET_STATE' });
   if (!res?.ok) return;
   currentState = res;
+  populateBrandFilter(Object.values(res.listingsById || {}));
   renderFeed();
   renderCrm();
   hydrateForms();
@@ -292,6 +313,7 @@ document.querySelectorAll('.chip').forEach((chip) => {
 });
 
 document.getElementById('feed-search').addEventListener('input', renderFeed);
+document.getElementById('feed-brand').addEventListener('change', renderFeed);
 document.getElementById('feed-sort').addEventListener('change', renderFeed);
 
 document.getElementById('buybox-form').addEventListener('submit', async (e) => {

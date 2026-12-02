@@ -140,7 +140,7 @@
   function injectSearchBadges(enrichedMap) {
     const cards = document.querySelectorAll('div[data-cy="l-card"], [data-testid="l-card"], div[data-cy="ad-card"]');
     for (const card of cards) {
-      const link = card.querySelector('a[href*="/d/oferta/"]');
+      const link = card.querySelector('a[href*="/d/oferta/"], a[href*="autovit.ro/"]');
       if (!link) continue;
       const id = parser.extractOlxIdFromUrl(link.getAttribute('href') || '');
       const enriched = enrichedMap[id];
@@ -283,8 +283,14 @@
 
     if (listings.length > 0) {
       const base = baseSearchUrl();
+      const searchTitle = document.title.replace(/\s*[-–|]\s*OLX.*$/i, '').trim() || 'Căutare OLX';
       const extraPool = isExtraPoolFresh(base) ? extraPoolCache.pool : [];
-      const res = await chrome.runtime.sendMessage({ type: 'INGEST_LISTINGS', listings, extraPool });
+      const res = await chrome.runtime.sendMessage({
+        type: 'INGEST_LISTINGS',
+        listings,
+        extraPool,
+        searchMeta: { searchUrl: base, searchTitle }
+      });
       if (res?.ok && res.items) {
         injectSearchBadges(res.items);
       }

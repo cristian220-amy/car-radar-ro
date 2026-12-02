@@ -1,3 +1,7 @@
+import { computePoolStats } from '../shared/comps.js';
+
+let scopeMode = 'tab';
+
 function safeHref(url) {
   try {
     const parsed = new URL(url);
@@ -7,37 +11,88 @@ function safeHref(url) {
   }
 }
 
+function normalizeSearchUrl(url) {
+  try {
+    const u = new URL(url);
+    u.searchParams.delete('page');
+    u.hash = '';
+    return u.toString();
+  } catch {
+    return '';
+  }
+}
+
+async function getActiveTabInfo() {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  return {
+    tabId: tab?.id || null,
+    url: tab?.url || '',
+    searchUrl: normalizeSearchUrl(tab?.url || ''),
+    title: String(tab?.title || '').replace(/\s*[-–|]\s*OLX.*$/i, '').trim()
+  };
+}
+
 async function renderPopup() {
-  const res = await chrome.runtime.sendMessage({ type: 'GET_STATE' });
+  const [res, activeTab] = await Promise.all([
+    chrome.runtime.sendMessage({ type: 'GET_STATE' }),
+    getActiveTabInfo()
+  ]);
   if (!res?.ok) return;
 
-  const { settings, listingsById } = res;
-  const items = Object.values(listingsById || {});
-  const passing = items.filter((x) => x.evaluation?.pass);
-  const deals = passing.filter((x) => x.comp?.label === 'UNDER_MARKET');
-  const drops = items.filter((x) => Boolean(x.lastDrop));
-  const crm = items.filter((x) => x.crmStatus && x.crmStatus !== 'nou' && x.crmStatus !== 'ignorat');
+  const { settings, listingsById, searchContexts } = res;
+  const allItems = Object.values(listingsById || {});
+  const ctx = activeTab.searchUrl ? searchContexts?.[activeTab.searchUrl] : null;
+  const isOlxTab = activeTab.url.includes('olx.ro');
+
+  let scopedItems = allItems;
+  let activeStats = computePoolStats(allItems);
+
+  if (scopeMode === 'tab' && isOlxTab && ctx && Array.isArray(ctx.listingIds)) {
+    const idSet = new Set(ctx.listingIds);
+    scopedItems = allItems.filter((x) => idSet.has(x.id));
+    activeStats = ctx.poolStats || computePoolStats(scopedItems);
+    document.getElementById('scope-label').textContent = `Tab: ${ctx.title || activeTab.title || 'OLX.ro'}`;
+  } else if (scopeMode === 'tab' && isOlxTab) {
+    scopedItems = [];
+    activeStats = { count: 0, medianEur: null, trimmedMeanEur: null };
+    document.getElementById('scope-label').textContent = `Tab: ${activeTab.title || 'OLX.ro'} (nescanat)`;
+  } else {
+    document.getElementById('scope-label').textContent = `Istoric total (${allItems.length} anunțuri)`;
+  }
+
+  document.getElementById('scope-tab-btn').classList.toggle('active', scopeMode === 'tab');
+  document.getElementById('scope-all-btn').classList.toggle('active', scopeMode === 'all');
+  document.getElementById('scope-all-btn').textContent = `Toate (${allItems.length})`;
+  document.getElementById('list-heading').textContent = scopeMode === 'tab' && isOlxTab
+    ? 'Top Oportunități (Tab curent)'
+    : 'Top Oportunități (Toate salvate)';
+
+  const passing = scopedItems.filter((x) => x.evaluation?.pass);
+  const deals = passing.filter((x) => x.comp?.label === 'UNDER_MARKET' && !x.comp?.suspect);
 
   const pill = document.getElementById('status-pill');
   pill.textContent = settings.scannerPaused ? 'Pauză CAPTCHA' : 'Activ';
   pill.className = `pill ${settings.scannerPaused ? 'warn' : 'ok'}`;
 
-  document.getElementById('stat-total').textContent = String(items.length);
+  document.getElementById('stat-total').textContent = String(scopedItems.length);
+  document.getElementById('stat-median').textContent = activeStats.medianEur ? `${activeStats.medianEur.toLocaleString('ro-RO')}€` : '—';
+  document.getElementById('stat-mean').textContent = activeStats.trimmedMeanEur ? `${activeStats.trimmedMeanEur.toLocaleString('ro-RO')}€` : '—';
   document.getElementById('stat-deals').textContent = String(deals.length);
-  document.getElementById('stat-drops').textContent = String(drops.length);
-  document.getElementById('stat-crm').textContent = String(crm.length);
 
   const listEl = document.getElementById('top-list');
   listEl.replaceChildren();
 
   const topItems = [...passing]
+    .filter((x) => !x.comp?.suspect)
     .sort((a, b) => (b.comp?.dealScore || 0) - (a.comp?.dealScore || 0))
-    .slice(0, 5);
+    .slice(0, 6);
 
   if (topItems.length === 0) {
     const empty = document.createElement('p');
     empty.className = 'msg';
-    empty.textContent = 'Deschide o căutare pe OLX.ro (Autoturisme) și apasă „Scanează tab OLX”.';
+    empty.textContent = isOlxTab
+      ? 'Apasă „Scanează tab OLX” pentru a calcula mediana și ofertele de pe acest tab.'
+      : 'Deschide o căutare pe OLX.ro (Autoturisme) și apasă „Scanează tab OLX”.';
     listEl.appendChild(empty);
     return;
   }
@@ -62,14 +117,26 @@ async function renderPopup() {
     const right = document.createElement('span');
     right.className = 'badge';
     right.textContent = item.comp?.label === 'UNDER_MARKET'
-      ? `-${item.comp.discountPct}% sub piață`
-      : `Scor ${item.comp?.dealScore ?? 50}`;
+      ? `-${item.comp.discountPct}% (Med ${item.comp.estimatedMarketEur}€)`
+      : item.comp?.estimatedMarketEur
+        ? `Med ${item.comp.estimatedMarketEur}€ · ${item.comp.dealScore10}/10`
+        : `Scor ${item.comp?.dealScore10 ?? 5}/10`;
 
     meta.append(left, right);
     a.append(title, meta);
     listEl.appendChild(a);
   }
 }
+
+document.getElementById('scope-tab-btn').addEventListener('click', () => {
+  scopeMode = 'tab';
+  renderPopup();
+});
+
+document.getElementById('scope-all-btn').addEventListener('click', () => {
+  scopeMode = 'all';
+  renderPopup();
+});
 
 document.getElementById('scan-btn').addEventListener('click', async () => {
   const msg = document.getElementById('scan-msg');
@@ -86,6 +153,7 @@ document.getElementById('scan-btn').addEventListener('click', async () => {
     } else {
       msg.textContent = `Scanat: ${res?.count || 0} anunțuri (${res?.newLeads || 0} noi).`;
     }
+    scopeMode = 'tab';
     await renderPopup();
   } catch {
     msg.textContent = 'Reîncarcă tab-ul OLX (F5) și încearcă din nou.';

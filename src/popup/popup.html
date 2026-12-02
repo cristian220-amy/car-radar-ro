@@ -9,16 +9,21 @@
   <header class="top">
     <div>
       <h1>CarRadar <span>RO</span></h1>
-      <p class="sub">Monitor OLX.ro ($0 MVP)</p>
+      <p id="scope-label" class="sub">Tab curent OLX.ro</p>
     </div>
     <span id="status-pill" class="pill ok">Activ</span>
   </header>
 
+  <div class="scope-tabs">
+    <button id="scope-tab-btn" class="scope-btn active" data-scope="tab">Tab curent</button>
+    <button id="scope-all-btn" class="scope-btn" data-scope="all">Toate salvate</button>
+  </div>
+
   <section class="stats">
     <div class="stat"><strong id="stat-total">0</strong><span>Anunțuri</span></div>
+    <div class="stat"><strong id="stat-median">—</strong><span>Mediană</span></div>
+    <div class="stat"><strong id="stat-mean">—</strong><span>Medie</span></div>
     <div class="stat"><strong id="stat-deals">0</strong><span>Sub piață</span></div>
-    <div class="stat"><strong id="stat-drops">0</strong><span>Scăderi</span></div>
-    <div class="stat"><strong id="stat-crm">0</strong><span>CRM</span></div>
   </section>
 
   <div class="actions">
@@ -28,7 +33,7 @@
   <p id="scan-msg" class="msg"></p>
 
   <section class="list-wrap">
-    <h2>Top Oportunități</h2>
+    <h2 id="list-heading">Top Oportunități (Tab curent)</h2>
     <div id="top-list" class="list"></div>
   </section>
 

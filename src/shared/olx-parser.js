@@ -171,10 +171,17 @@ export function parseLeafCardParams(card) {
  * @returns {string}
  */
 export function extractOlxIdFromUrl(url) {
-  const clean = String(url || '').split('?')[0];
-  const idMatch = clean.match(/-(ID[a-zA-Z0-9]+)\.html$/i);
+  const clean = String(url || '').split('?')[0].split('#')[0];
+  const idMatch = clean.match(/-(ID[a-zA-Z0-9]+)(?:\.html)?$/i);
   if (idMatch) return idMatch[1].toUpperCase();
+  const numMatch = clean.match(/(\d{6,})(?:\.html)?$/);
+  if (numMatch) return `EXT_${numMatch[1]}`;
   return clean.replace(/[^a-zA-Z0-9]/g, '').slice(-16) || '';
+}
+
+export function isCarListingUrl(url) {
+  const clean = String(url || '').toLowerCase();
+  return clean.includes('/d/oferta/') || clean.includes('autovit.ro/');
 }
 
 function normalizeUrl(href) {
@@ -338,10 +345,10 @@ export function parseOlxDomCards(doc, eurRateRon = 5.0) {
 
   const results = [];
   for (const card of cards) {
-    const linkEl = card.querySelector('a[href*="/d/oferta/"], a[href]');
+    const linkEl = card.querySelector('a[href*="/d/oferta/"], a[href*="autovit.ro/"], a[href]');
     if (!linkEl) continue;
     const url = normalizeUrl(linkEl.getAttribute('href') || '');
-    if (!url.includes('/d/oferta/')) continue;
+    if (!isCarListingUrl(url)) continue;
 
     const titleEl = card.querySelector('[data-cy="ad-card-title"] h4, h4, h6');
     const title = (titleEl?.textContent || linkEl.textContent || '').trim();
