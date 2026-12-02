@@ -1,6 +1,6 @@
 /**
  * Romanian Market Comparables (Comps), tiered median/trimmed-mean fair price,
- * and deal-scoring engine (integrating olx-masini-filtru statistical logic).
+ * and deal-scoring engine — strictly isolating brands so Ford never gets Dacia comps.
  */
 
 import { detectRiskSignals, isPlaceholderPrice, normalizeText } from './filters.js';
@@ -8,7 +8,10 @@ import { detectRiskSignals, isPlaceholderPrice, normalizeText } from './filters.
 const STOP_WORDS = new Set([
   'vand', 'schimb', 'auto', 'masina', 'autoturism', 'urgent', 'pret', 'negociabil',
   'euro', 'eur', 'lei', 'ron', 'an', 'km', 'reali', 'proprietar', 'unic', 'stare',
-  'buna', 'perfecta', 'impecabila', 'recent', 'adus', 'import', 'taxa', 'acte'
+  'buna', 'perfecta', 'impecabila', 'recent', 'adus', 'import', 'taxa', 'acte',
+  'motor', 'cp', 'cai', 'tce', 'dci', 'tdi', 'tsi', 'fsi', 'hdi', 'cdti', 'cdi',
+  'mpi', 'in', 'cu', 'fara', 'pe', 'de', 'la', 'din', 'pentru', 'sau', 'si',
+  'euro4', 'euro5', 'euro6', 'garantie', 'credit', 'leasing', 'tva', 'deductibil'
 ]);
 
 /**
@@ -52,6 +55,7 @@ export function trimmedMean(values, trimRatio = 0.1) {
 
 /**
  * Extract vehicle identity tokens from a title when catalog brand/model is missing.
+ * Excludes numeric-only tokens and generic engine/spec words.
  * @param {string} title
  * @returns {string[]}
  */
@@ -60,7 +64,7 @@ export function extractModelTokens(title) {
     .replace(/\b(19|20)\d{2}\b/g, ' ')
     .replace(/[^a-z0-9]+/g, ' ')
     .split(' ')
-    .filter((tok) => tok.length >= 2 && !STOP_WORDS.has(tok) && !/^\d{4,}$/.test(tok))
+    .filter((tok) => tok.length >= 2 && !STOP_WORDS.has(tok) && !/^\d+$/.test(tok))
     .slice(0, 4);
 }
 
@@ -68,13 +72,15 @@ function sameCarModel(a, b) {
   if (a.brand && a.model && b.brand && b.model) {
     return a.brand === b.brand && a.model === b.model;
   }
+  if (a.brand && b.brand && a.brand !== b.brand) {
+    return false;
+  }
   const tokA = extractModelTokens(a.title);
   const tokB = new Set(extractModelTokens(b.title));
-  if (tokA.length === 0 || tokB.size === 0) return false;
-  const minHits = tokA.length >= 2 ? 2 : 1;
+  if (tokA.length < 2 || tokB.size < 2) return false;
   let hits = 0;
   for (const t of tokA) if (tokB.has(t)) hits += 1;
-  return hits >= minHits;
+  return hits >= 2;
 }
 
 function similarKm(a, b) {
@@ -120,40 +126,60 @@ export function computePoolStats(listings) {
 }
 
 /**
- * Select the highest-precision comparable pool using tiered fallbacks from olx-masini-filtru.
+ * Select the highest-precision comparable pool while strictly isolating brands.
  * @param {object} target
  * @param {object[]} cleanPool
+ * @param {{allowCrossBrandFallback?: boolean}} options
  * @returns {{pool: object[], tier: string}}
  */
-function selectComparablePool(target, cleanPool) {
+function selectComparablePool(target, cleanPool, options = {}) {
   const others = cleanPool.filter((o) => o.id !== target.id);
+
+  // If brand is known, strictly keep comparables of the SAME brand so Ford never compares to Dacia
+  const brandPool = target.brand ? others.filter((o) => o.brand === target.brand) : others;
 
   // Tier 0a: Same model + year (±2) + km (±40%)
   if (target.year && target.mileageKm) {
-    const tier0a = others.filter((o) => sameCarModel(target, o) && similarYear(target, o, 2) && similarKm(target, o));
+    const tier0a = brandPool.filter((o) => sameCarModel(target, o) && similarYear(target, o, 2) && similarKm(target, o));
     if (tier0a.length >= 3) return { pool: tier0a, tier: 'model_year_km' };
   }
 
   // Tier 0b: Same model + year (±2)
-  const tier0b = others.filter((o) => sameCarModel(target, o) && (!target.year || !o.year || similarYear(target, o, 2)));
+  const tier0b = brandPool.filter((o) => sameCarModel(target, o) && (!target.year || !o.year || similarYear(target, o, 2)));
   if (tier0b.length >= 2) return { pool: tier0b, tier: 'model_year' };
 
-  // Tier 1: Same year (±1) + similar km (±40%) across category
-  if (target.year && target.mileageKm) {
-    const tier1 = others.filter((o) => similarYear(target, o, 1) && similarKm(target, o));
-    if (tier1.length >= 2) return { pool: tier1, tier: 'year_km' };
+  // Tier 0c: Same model regardless of year (e.g., Ford Focus 2012 vs Ford Focus 2018 before falling back to other models)
+  const tier0c = brandPool.filter((o) => sameCarModel(target, o));
+  if (tier0c.length >= 2) return { pool: tier0c, tier: 'model_only' };
+
+  // If brand is known, fallback ONLY within the same brand (never cross-brand!)
+  if (target.brand) {
+    if (target.year && target.mileageKm) {
+      const tier1 = brandPool.filter((o) => similarYear(target, o, 1) && similarKm(target, o));
+      if (tier1.length >= 2) return { pool: tier1, tier: 'brand_year_km' };
+    }
+    if (target.year) {
+      const tier2 = brandPool.filter((o) => similarYear(target, o, 1));
+      if (tier2.length >= 2) return { pool: tier2, tier: 'brand_year' };
+    }
+    if (brandPool.length >= 2) return { pool: brandPool, tier: 'brand_fallback' };
+    return { pool: brandPool, tier: 'insufficient' };
   }
 
-  // Tier 2: Same year (±1)
-  if (target.year) {
-    const tier2 = others.filter((o) => similarYear(target, o, 1));
-    if (tier2.length >= 2) return { pool: tier2, tier: 'year_only' };
+  // Unknown brand: only allow year/km fallback when pool is scoped to the active search
+  if (options.allowCrossBrandFallback) {
+    if (target.year && target.mileageKm) {
+      const tier1 = others.filter((o) => similarYear(target, o, 1) && similarKm(target, o));
+      if (tier1.length >= 2) return { pool: tier1, tier: 'year_km' };
+    }
+    if (target.year) {
+      const tier2 = others.filter((o) => similarYear(target, o, 1));
+      if (tier2.length >= 2) return { pool: tier2, tier: 'year_only' };
+    }
+    if (others.length >= 2) return { pool: others, tier: 'global_fallback' };
   }
 
-  // Tier 3: Global pool fallback
-  if (others.length >= 2) return { pool: others, tier: 'global_fallback' };
-
-  return { pool: others, tier: 'insufficient' };
+  return { pool: [], tier: 'insufficient' };
 }
 
 /**
@@ -162,9 +188,10 @@ function selectComparablePool(target, cleanPool) {
  * @param {object} target
  * @param {object[]} allListings
  * @param {object} settings
+ * @param {{allowCrossBrandFallback?: boolean}} options
  * @returns {object}
  */
-export function computeComps(target, allListings, settings = {}) {
+export function computeComps(target, allListings, settings = {}, options = {}) {
   const rarCost = Number(settings.rarCostEur ?? 250);
   const prepCost = Number(settings.prepCostEur ?? 300);
   const minDiscountPct = Number(settings.minDiscountPct ?? 12);
@@ -198,7 +225,7 @@ export function computeComps(target, allListings, settings = {}) {
   });
 
   const poolStats = computePoolStats(cleanPool);
-  const { pool, tier } = selectComparablePool(target, cleanPool);
+  const { pool, tier } = selectComparablePool(target, cleanPool, options);
 
   if (pool.length < 2) {
     return {
@@ -244,7 +271,6 @@ export function computeComps(target, allListings, settings = {}) {
     label = 'OVER_MARKET';
   }
 
-  // Score 1-10 combining price vs fair (60%) + km vs median (20%) + year vs median (20%)
   let discountScore = Math.max(1, Math.min(10, 5 - deltaFromFairPct / 6));
   let kmScore = 5;
   if (target.mileageKm && poolStats.medianKm) {
@@ -261,7 +287,8 @@ export function computeComps(target, allListings, settings = {}) {
   if (!risk.isDealer) dealScore = Math.min(100, dealScore + 5);
   if (risk.isDamaged) dealScore = Math.max(0, dealScore - 40);
 
-  const confidence = tier === 'global_fallback'
+  const lowConfidenceTiers = new Set(['brand_fallback', 'year_only', 'global_fallback']);
+  const confidence = lowConfidenceTiers.has(tier)
     ? 'low'
     : pool.length >= 8 ? 'high' : pool.length >= 3 ? 'medium' : 'low';
 

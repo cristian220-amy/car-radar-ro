@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
   detectBotChallenge,
   detectSellerFromText,
+  extractOlxIdFromUrl,
+  isCarListingUrl,
   parsePriceText,
   parseYearAndMileage,
   parsePrerenderedState
@@ -20,6 +22,15 @@ test('detectSellerFromText identifies private sellers and dealers heuristically'
   assert.equal(detectSellerFromText('Persoană fizică · Cluj'), 'private');
   assert.equal(detectSellerFromText('Firmă · Parc auto rate fixe leasing'), 'dealer');
   assert.equal(detectSellerFromText('BMW 320d 2015 stare buna'), null);
+});
+
+test('isCarListingUrl and extractOlxIdFromUrl handle both OLX and Autovit cross-posted ads', () => {
+  const olxUrl = 'https://www.olx.ro/d/oferta/ford-fiesta-ID1a2B3c.html?reason=extended';
+  const autovitUrl = 'https://www.autovit.ro/autoturisme/anunt/ford-fiesta-ID7H8j9K.html';
+  assert.equal(isCarListingUrl(olxUrl), true);
+  assert.equal(isCarListingUrl(autovitUrl), true);
+  assert.equal(extractOlxIdFromUrl(olxUrl), 'ID1A2B3C');
+  assert.equal(extractOlxIdFromUrl(autovitUrl), 'ID7H8J9K');
 });
 
 test('detectBotChallenge flags DataDome/CAPTCHA pages safely', () => {

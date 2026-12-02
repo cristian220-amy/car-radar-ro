@@ -1,7 +1,7 @@
 /**
  * CarRadar RO — Background Service Worker (Manifest V3).
- * Coordinates OLX ingestion, Buy Box filtering, Comps evaluation, deduplication,
- * price-drop alerts, and safe optional tab refresh alarms.
+ * Coordinates OLX ingestion, per-tab search contexts (preventing brand cross-contamination),
+ * Buy Box filtering, Comps evaluation, deduplication, and alerts.
  */
 
 import { DEFAULT_BUYBOX, DEFAULT_SETTINGS } from '../shared/schema.js';
@@ -15,6 +15,7 @@ const STORAGE_KEYS = {
   SETTINGS: 'settings',
   BUYBOX: 'buyBox',
   LISTINGS: 'listingsById',
+  SEARCH_CONTEXTS: 'searchContexts',
   STATS: 'scanStats'
 };
 
@@ -25,12 +26,14 @@ async function getState() {
     STORAGE_KEYS.SETTINGS,
     STORAGE_KEYS.BUYBOX,
     STORAGE_KEYS.LISTINGS,
+    STORAGE_KEYS.SEARCH_CONTEXTS,
     STORAGE_KEYS.STATS
   ]);
   return {
     settings: { ...DEFAULT_SETTINGS, ...(data[STORAGE_KEYS.SETTINGS] || {}) },
     buyBox: { ...DEFAULT_BUYBOX, ...(data[STORAGE_KEYS.BUYBOX] || {}) },
     listingsById: data[STORAGE_KEYS.LISTINGS] || {},
+    searchContexts: data[STORAGE_KEYS.SEARCH_CONTEXTS] || {},
     scanStats: data[STORAGE_KEYS.STATS] || { lastScanAt: null, totalScans: 0, lastChallengeAt: null }
   };
 }
@@ -43,20 +46,41 @@ async function syncAlarm(settings) {
   }
 }
 
-function enrichAllListings(listingsById, buyBox, settings, extraPool = []) {
-  const marked = markNonCars(Object.values(listingsById), true);
-  const comparisonPool = marked.concat(Array.isArray(extraPool) ? extraPool : []);
-  const enriched = {};
-  for (const item of marked) {
+function enrichScopedListings(targetIds, allById, buyBox, settings, activePagePool = []) {
+  const markedAll = markNonCars(Object.values(allById), true);
+  const markedById = Object.fromEntries(markedAll.map((item) => [item.id, item]));
+  const scopedIds = new Set(targetIds || []);
+  const scopedPool = markNonCars(activePagePool, true);
+
+  const nextMap = { ...markedById };
+  for (const item of markedAll) {
     const evaluation = evaluateBuyBox(item, buyBox);
-    const comp = computeComps(item, comparisonPool, settings);
-    enriched[item.id] = {
+    const inActiveScope = scopedIds.size > 0 && scopedIds.has(item.id);
+
+    // If evaluating items from the active search tab, build a clean pool:
+    // active search items + extra pages + same-brand stored items (never Dacia into Ford!)
+    let pool = markedAll;
+    let allowCrossBrand = false;
+    if (inActiveScope && scopedPool.length > 0) {
+      const sameBrandStored = item.brand
+        ? markedAll.filter((o) => o.brand === item.brand && !scopedIds.has(o.id))
+        : [];
+      pool = scopedPool.concat(sameBrandStored);
+      allowCrossBrand = true;
+    }
+
+    const comp = computeComps(item, pool, settings, { allowCrossBrandFallback: allowCrossBrand });
+    nextMap[item.id] = {
       ...item,
       evaluation,
       comp
     };
   }
-  return { enriched, poolStats: computePoolStats(comparisonPool) };
+
+  return {
+    enriched: nextMap,
+    poolStats: computePoolStats(scopedPool.length > 0 ? scopedPool : markedAll)
+  };
 }
 
 async function notifyOpportunities(newLeads, priceDrops, enrichedMap, settings) {
@@ -71,7 +95,7 @@ async function notifyOpportunities(newLeads, priceDrops, enrichedMap, settings) 
 
   for (const lead of newLeads) {
     const item = enrichedMap[lead.id];
-    if (item?.evaluation?.pass && item?.comp?.label === 'UNDER_MARKET') {
+    if (item?.evaluation?.pass && item?.comp?.label === 'UNDER_MARKET' && !item?.comp?.suspect) {
       alertsToSend.push({ listing: item, comp: item.comp, priceDrop: null });
     }
   }
@@ -99,16 +123,36 @@ async function notifyOpportunities(newLeads, priceDrops, enrichedMap, settings) 
   }
 }
 
-async function handleIngestListings(incoming, extraPool = []) {
-  const { settings, buyBox, listingsById, scanStats } = await getState();
-  const { nextById, newLeads, priceDrops } = mergeListings(listingsById, incoming || []);
-  const { enriched, poolStats } = enrichAllListings(nextById, buyBox, settings, extraPool);
+async function handleIngestListings(incoming, extraPool = [], searchMeta = {}) {
+  const { settings, buyBox, listingsById, searchContexts, scanStats } = await getState();
+  const list = Array.isArray(incoming) ? incoming : [];
+  const { nextById, newLeads, priceDrops } = mergeListings(listingsById, list);
+
+  const targetIds = list.map((item) => String(item.id)).filter(Boolean);
+  const activePagePool = list.concat(Array.isArray(extraPool) ? extraPool : []);
+  const { enriched, poolStats } = enrichScopedListings(targetIds, nextById, buyBox, settings, activePagePool);
 
   // Cap stored listings at 600 most recent to keep storage fast and lightweight
   const sortedEntries = Object.values(enriched)
     .sort((a, b) => new Date(b.lastSeenAt || 0) - new Date(a.lastSeenAt || 0))
     .slice(0, 600);
   const pruned = Object.fromEntries(sortedEntries.map((item) => [item.id, item]));
+
+  const nextContexts = { ...searchContexts };
+  if (searchMeta?.searchUrl) {
+    nextContexts[searchMeta.searchUrl] = {
+      url: searchMeta.searchUrl,
+      title: searchMeta.searchTitle || 'Căutare OLX',
+      listingIds: targetIds,
+      poolStats,
+      updatedAt: new Date().toISOString()
+    };
+    const ctxEntries = Object.entries(nextContexts)
+      .sort((a, b) => new Date(b[1].updatedAt || 0) - new Date(a[1].updatedAt || 0))
+      .slice(0, 15);
+    for (const key of Object.keys(nextContexts)) delete nextContexts[key];
+    for (const [k, v] of ctxEntries) nextContexts[k] = v;
+  }
 
   const nextStats = {
     ...scanStats,
@@ -119,13 +163,14 @@ async function handleIngestListings(incoming, extraPool = []) {
 
   await chrome.storage.local.set({
     [STORAGE_KEYS.LISTINGS]: pruned,
+    [STORAGE_KEYS.SEARCH_CONTEXTS]: nextContexts,
     [STORAGE_KEYS.STATS]: nextStats
   });
 
   await notifyOpportunities(newLeads, priceDrops, pruned, settings);
   return {
     ok: true,
-    ingested: incoming?.length || 0,
+    ingested: list.length,
     newLeads: newLeads.length,
     priceDrops: priceDrops.length,
     poolStats,
@@ -162,7 +207,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         break;
       }
       case 'INGEST_LISTINGS': {
-        const result = await handleIngestListings(message.listings || [], message.extraPool || []);
+        const result = await handleIngestListings(
+          message.listings || [],
+          message.extraPool || [],
+          message.searchMeta || {}
+        );
         sendResponse(result);
         break;
       }
@@ -173,16 +222,16 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           sendResponse({ ok: false });
           break;
         }
-        const all = Object.values(listingsById);
+        const all = markNonCars(Object.values(listingsById), true);
         const evaluation = evaluateBuyBox(listing, buyBox);
-        const comp = computeComps(listing, all, settings);
+        const comp = computeComps(listing, all, settings, { allowCrossBrandFallback: false });
         sendResponse({ ok: true, evaluation, comp, settings });
         break;
       }
       case 'SAVE_BUYBOX': {
         const { settings, listingsById } = await getState();
         const nextBuyBox = { ...DEFAULT_BUYBOX, ...(message.buyBox || {}) };
-        const { enriched } = enrichAllListings(listingsById, nextBuyBox, settings);
+        const { enriched } = enrichScopedListings([], listingsById, nextBuyBox, settings);
         await chrome.storage.local.set({
           [STORAGE_KEYS.BUYBOX]: nextBuyBox,
           [STORAGE_KEYS.LISTINGS]: enriched
@@ -193,7 +242,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       case 'SAVE_SETTINGS': {
         const { buyBox, listingsById } = await getState();
         const nextSettings = { ...DEFAULT_SETTINGS, ...(message.settings || {}) };
-        const { enriched } = enrichAllListings(listingsById, buyBox, nextSettings);
+        const { enriched } = enrichScopedListings([], listingsById, buyBox, nextSettings);
         await chrome.storage.local.set({
           [STORAGE_KEYS.SETTINGS]: nextSettings,
           [STORAGE_KEYS.LISTINGS]: enriched
@@ -244,7 +293,10 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         break;
       }
       case 'CLEAR_LISTINGS': {
-        await chrome.storage.local.set({ [STORAGE_KEYS.LISTINGS]: {} });
+        await chrome.storage.local.set({
+          [STORAGE_KEYS.LISTINGS]: {},
+          [STORAGE_KEYS.SEARCH_CONTEXTS]: {}
+        });
         sendResponse({ ok: true });
         break;
       }

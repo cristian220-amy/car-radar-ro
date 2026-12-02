@@ -75,3 +75,70 @@ test('computeComps uses tiered model+year+km comparison, returns mean+median and
   const compSuspect = computeComps(tooCheap, market);
   assert.equal(compSuspect.suspect, true);
 });
+
+test('computeComps never mixes Dacia or Audi into Ford comps and blocks false unknown-brand matches', () => {
+  const fordFocus = normalizeListing({
+    id: 'ff1',
+    title: 'Ford Focus 1.5 TDCi',
+    price: 7500,
+    currency: 'EUR',
+    year: 2017,
+    mileageKm: 150000
+  });
+  const fordFocus2 = normalizeListing({
+    id: 'ff2',
+    title: 'Ford Focus Titanium',
+    price: 8900,
+    currency: 'EUR',
+    year: 2018,
+    mileageKm: 135000
+  });
+  const fordFocus3 = normalizeListing({
+    id: 'ff3',
+    title: 'Ford Focus Trend',
+    price: 8400,
+    currency: 'EUR',
+    year: 2017,
+    mileageKm: 160000
+  });
+  const daciaPool = [
+    normalizeListing({ id: 'd1', title: 'Dacia Logan 0.9 TCe', price: 5200, currency: 'EUR', year: 2017, mileageKm: 150000 }),
+    normalizeListing({ id: 'd2', title: 'Dacia Sandero 0.9 TCe', price: 5000, currency: 'EUR', year: 2017, mileageKm: 145000 }),
+    normalizeListing({ id: 'd3', title: 'Dacia Duster 1.5 dCi', price: 9500, currency: 'EUR', year: 2017, mileageKm: 150000 })
+  ];
+
+  // Even if Dacias are in the pool, Ford Focus ONLY compares against Ford Focus
+  const compFord = computeComps(fordFocus, [fordFocus2, fordFocus3, ...daciaPool]);
+  assert.equal(compFord.estimatedMarketEur, 8650);
+  assert.equal(compFord.sampleSize, 2);
+
+  // If only 1 Ford exists and 10 Dacias exist, Ford must NOT fall back to Dacia
+  const compOnlyDacia = computeComps(fordFocus, daciaPool);
+  assert.equal(compOnlyDacia.label, 'INSUFFICIENT_COMPS');
+  assert.equal(compOnlyDacia.estimatedMarketEur, null);
+
+  // Unknown-brand title like "19.000 km motor 0.9 Tce 90 cpIN ACTE" must NOT match expensive Audi/BMW by "motor"
+  const noBrand = normalizeListing({
+    id: 'nb1',
+    title: '19.000 km motor 0.9 Tce 90 cpIN ACTE',
+    price: 6950,
+    currency: 'EUR',
+    year: 2022
+  });
+  const audi = normalizeListing({
+    id: 'au1',
+    title: 'Audi Q8 3.0 TDI motor impecabil acte la zi',
+    price: 96000,
+    currency: 'EUR',
+    year: 2022
+  });
+  const audi2 = normalizeListing({
+    id: 'au2',
+    title: 'Audi A8 motor hybrid acte',
+    price: 95000,
+    currency: 'EUR',
+    year: 2022
+  });
+  const compNoBrand = computeComps(noBrand, [audi, audi2], {}, { allowCrossBrandFallback: false });
+  assert.equal(compNoBrand.label, 'INSUFFICIENT_COMPS');
+});

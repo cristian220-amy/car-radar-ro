@@ -28,6 +28,27 @@ h1 span { color: #10b981; }
 }
 .pill.ok { background: #064e3b; color: #6ee7b7; }
 .pill.warn { background: #451a03; color: #fcd34d; }
+.scope-tabs {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.scope-btn {
+  flex: 1;
+  background: #111c33;
+  color: #94a3b8;
+  border: 1px solid #1e293b;
+  border-radius: 8px;
+  padding: 6px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.scope-btn.active {
+  background: #064e3b;
+  color: #6ee7b7;
+  border-color: #10b981;
+}
 .stats {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
