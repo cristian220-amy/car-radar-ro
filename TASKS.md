@@ -6,26 +6,22 @@
 
 ## Faza 0 — Setup Echipă & Arhitectură (Ziua 1)
 - [x] **#0** Creare repo privat GitHub, reguli `commit/tag/push`, CI/Release workflows și template-uri
-- [ ] **Persoana 1 & 2:** Confirmare arhitectură MVP (\$0):
-  - **Hibrid:** Web App (Next.js + Tailwind + Supabase Free) + Worker local (Node.js) + Telegram Bot + Mini-Extensie Chrome opțională (pentru Facebook Marketplace)
-  - sau **Extensie Chrome-first**
-- [ ] **Persoana 1 & 2:** Activare hook-uri locale (`git config core.hooksPath .githooks`) și configurare `.env.local`
+- [x] **Decizie MVP (\$0):** Începem cu **Extensie Chrome (Manifest V3)** exclusiv pe **OLX.ro** (`feat/olx-extension-mvp`)
+- [ ] **Persoana 1 & 2:** Activare hook-uri locale (`git config core.hooksPath .githooks`) și configurare `.env.local` (opțional pentru Telegram)
 
 ---
 
-## Faza 1 — Motorul de Căutare & Alerte (\$0 MVP)
+## Faza 1 — Motorul de Căutare & Alerte OLX (\$0 MVP)
 
-### Rol A — Motor Căutare, Scrapers & Alerte (`area:engine`)
-- [ ] **#1 [Motor]** Schema de date unificată pentru anunțuri (`CarListing`: sursă, titlu, preț, monedă, an, km, combustibil, cutie, oraș, URL, poze, telefon/vânzător, timestamp)
-- [ ] **#2 [OLX / Autovit]** Worker local cu intervale sigure (`POLL_INTERVAL_SECONDS`) pentru preluare anunțuri noi din căutările salvate
-- [ ] **#3 [Deduplicare & Price Drop]** Hash unic pe anunț + urmărire scădere de preț (`price_history`)
-- [ ] **#4 [Alerte Telegram]** Bot Telegram gratuit care trimite alertă instant cu poză, preț, diferență față de piață și link direct
+### Rol A — Motor Căutare, Parser OLX & Alerte (`area:engine`)
+- [x] **#1 [Motor]** Schema `CarListing` + deduplicare + tracker `price_history` (`src/shared/schema.js`, `src/shared/dedup.js`)
+- [x] **#2 [OLX & Alerte]** Parser DOM + `__PRERENDERED_STATE__`, Service Worker + alerte gratuite Telegram (`src/shared/olx-parser.js`, `src/shared/telegram.js`)
+- [ ] **#2b [Calibrare OLX Live]** Testare pe 10+ căutări reale OLX.ro și rafinare parsare parametri (combustibil, cutie, VIN)
 
 ### Rol B — Buy Box Filters, Comps & Interfață (`area:ui` / `area:ext`)
-- [ ] **#5 [Buy Box & Anti-Zgomot]** Motor de filtrare: marcă, model, an, km max, buget, județ + filtre anti-samsar, anti-avariat/fără acte și *Placeholder Price Filter* (`1 €`, `9999 €`, `12345 €`)
-- [ ] **#6 [Comps România]** Comparator automat cu anunțuri similare (calcul `Preț estimat piață`, `% sub piață` și marjă potențială)
-- [ ] **#7 [Interfață / Dashboard sau Extensie]** Feed live cu carduri curate (design propriu, complet diferit de Swoopa), filtre rapide și salvare anunțuri
-- [ ] **#8 [Mini-CRM & RAR Auto-Pass]** Status lead (*Nou / De sunat / Vizionat / Cumpărat*), notițe, șabloane mesaj ofertă și buton rapid verificare VIN / RAR Auto-Pass
+- [x] **#3 [Buy Box & Anti-Zgomot]** Motor filtre Buy Box + Placeholder Price + Anti-Samsar/Avariat (`src/shared/filters.js`)
+- [x] **#4 [Comps & UI]** Evaluator Comps România, Popup, Dashboard & Mini-CRM (`src/shared/comps.js`, `src/dashboard/`, `src/popup/`)
+- [ ] **#4b [UI & Testare Live]** Îmbunătățire design propriu, export CSV din CRM și calibrare costuri RAR/pregătire
 
 ---
 
