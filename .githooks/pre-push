@@ -1,0 +1,22 @@
+#!/bin/sh
+# Blocheaza fisiere .env reale tracked in Git
+SECRETS=$(git ls-files | grep -E '(^|/)\.env($|\..+)' | grep -v '\.env\.example$' || true)
+if [ -n "$SECRETS" ]; then
+  echo ""
+  echo "EROARE PUSH: Fisiere .env sensibile detectate in Git:"
+  echo "$SECRETS"
+  echo "Scoate-le cu 'git rm --cached <fisier>' si verifica .gitignore."
+  echo ""
+  exit 1
+fi
+
+# Descurajeaza push direct pe main (folositi branch + PR)
+BRANCH=$(git rev-parse --abbrev-ref HEAD)
+if [ "$BRANCH" = "main" ] && [ "${ALLOW_MAIN_PUSH:-0}" != "1" ]; then
+  echo ""
+  echo "ATENTIE PUSH PE MAIN: Regula echipei este sa lucrezi pe branch (ex: feat/nume-task) si sa deschizi PR."
+  echo "Creeaza branch: git checkout -b feat/nume-task"
+  echo "Pentru intretinere admin pe main, ruleaza: ALLOW_MAIN_PUSH=1 git push"
+  echo ""
+  exit 1
+fi

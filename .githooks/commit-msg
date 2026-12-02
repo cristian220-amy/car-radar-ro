@@ -1,0 +1,19 @@
+#!/bin/sh
+MSG_FILE="$1"
+FIRST_LINE=$(head -n 1 "$MSG_FILE" | tr -d '\r')
+
+case "$FIRST_LINE" in
+  Merge\ *|Revert\ \"*) exit 0 ;;
+esac
+
+PATTERN='^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9._-]+\))?(!)?: .{3,}$'
+if ! printf '%s\n' "$FIRST_LINE" | grep -Eq "$PATTERN"; then
+  echo ""
+  echo "EROARE COMMIT: Mesajul trebuie sa respecte formatul Conventional Commits:"
+  echo "  <tip>(<zona>): <descriere>"
+  echo "Tipuri: feat | fix | docs | style | refactor | perf | test | build | ci | chore | revert"
+  echo "Exemplu: feat(olx): adauga parser anunturi noi"
+  echo "Mesaj primit: $FIRST_LINE"
+  echo ""
+  exit 1
+fi

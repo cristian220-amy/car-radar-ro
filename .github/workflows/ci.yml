@@ -1,0 +1,58 @@
+name: CI Checks
+
+on:
+  push:
+    branches: [main, "feat/**", "fix/**", "refactor/**", "chore/**"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  repo-hygiene:
+    name: Secret & Commit Rules
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check no .env or key files committed
+        run: |
+          LEAKS=$(git ls-files | grep -E '(^|/)\.env($|\..+)|\.pem$|\.key$' | grep -v '\.env\.example$' || true)
+          if [ -n "$LEAKS" ]; then
+            echo "Secret files committed:"
+            echo "$LEAKS"
+            exit 1
+          fi
+
+      - name: Validate Conventional Commits on Pull Request
+        if: github.event_name == 'pull_request'
+        run: |
+          BASE_SHA="${{ github.event.pull_request.base.sha }}"
+          HEAD_SHA="${{ github.event.pull_request.head.sha }}"
+          PATTERN='^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9._-]+\))?(!)?: .{3,}$'
+          FAILED=0
+          while IFS= read -r msg; do
+            case "$msg" in
+              Merge\ *|Revert\ \"*) continue ;;
+            esac
+            if ! printf '%s\n' "$msg" | grep -Eq "$PATTERN"; then
+              echo "Invalid commit message: $msg"
+              FAILED=1
+            fi
+          done < <(git log --format=%s "${BASE_SHA}..${HEAD_SHA}")
+          exit $FAILED
+
+  project-checks:
+    name: Build & Test (when package.json exists)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Node checks if configured
+        run: |
+          if [ -f package.json ]; then
+            npm ci
+            npm run lint --if-present
+            npm test --if-present
+          else
+            echo "No package.json yet — skipping build/test checks."
+          fi
