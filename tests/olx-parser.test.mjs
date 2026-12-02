@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   detectBotChallenge,
+  detectSellerFromText,
   parsePriceText,
   parseYearAndMileage,
   parsePrerenderedState
@@ -11,7 +12,14 @@ test('parsePriceText and parseYearAndMileage parse Romanian OLX strings', () => 
   assert.deepEqual(parsePriceText('11 900 € Negociabil'), { price: 11900, currency: 'EUR', negotiable: true });
   assert.deepEqual(parsePriceText('42.500 lei'), { price: 42500, currency: 'RON', negotiable: false });
   assert.deepEqual(parseYearAndMileage('2018 - 164 500 km'), { year: 2018, mileageKm: 164500 });
+  assert.deepEqual(parseYearAndMileage('2017  218 000 km'), { year: 2017, mileageKm: 218000 });
   assert.deepEqual(parseYearAndMileage('Golf 2018 1.6 TDI 142 000 km'), { year: 2018, mileageKm: 142000 });
+});
+
+test('detectSellerFromText identifies private sellers and dealers heuristically', () => {
+  assert.equal(detectSellerFromText('Persoană fizică · Cluj'), 'private');
+  assert.equal(detectSellerFromText('Firmă · Parc auto rate fixe leasing'), 'dealer');
+  assert.equal(detectSellerFromText('BMW 320d 2015 stare buna'), null);
 });
 
 test('detectBotChallenge flags DataDome/CAPTCHA pages safely', () => {
@@ -45,7 +53,9 @@ test('parsePrerenderedState extracts structured OLX ads from SSR script tag', ()
   `;
   const ads = parsePrerenderedState(sampleHtml, 5.0);
   assert.equal(ads.length, 1);
-  assert.equal(ads[0].id, '998877');
+  assert.equal(ads[0].id, 'IDABC123');
+  assert.equal(ads[0].brand, 'Dacia');
+  assert.equal(ads[0].model, 'Duster');
   assert.equal(ads[0].priceEur, 9500);
   assert.equal(ads[0].year, 2018);
   assert.equal(ads[0].mileageKm, 142000);

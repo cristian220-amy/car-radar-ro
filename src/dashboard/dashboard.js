@@ -97,9 +97,14 @@ function renderFeed() {
 
     const compsLine = document.createElement('p');
     compsLine.className = 'muted';
-    compsLine.textContent = item.comp?.estimatedMarketEur
-      ? `Piață RO: ~${item.comp.estimatedMarketEur.toLocaleString('ro-RO')} € (${item.comp.sampleSize} comps) • Profit est.: ${item.comp.estimatedProfitEur >= 0 ? '+' : ''}${item.comp.estimatedProfitEur} €`
-      : 'Comps insuficiente (scanează mai multe pagini similare)';
+    if (item.comp?.estimatedMarketEur) {
+      const sign = item.comp.estimatedProfitEur >= 0 ? '+' : '';
+      const meanTxt = item.comp.meanMarketEur ? ` · Medie ${item.comp.meanMarketEur.toLocaleString('ro-RO')} €` : '';
+      const yrTxt = item.comp.pricePerYearEur ? ` · ${item.comp.pricePerYearEur} €/an` : '';
+      compsLine.textContent = `Mediană: ${item.comp.estimatedMarketEur.toLocaleString('ro-RO')} €${meanTxt} (${item.comp.sampleSize} comps, ${item.comp.tier}) · Profit est.: ${sign}${item.comp.estimatedProfitEur} €${yrTxt}`;
+    } else {
+      compsLine.textContent = 'Comps insuficiente (scanează mai multe pagini similare)';
+    }
 
     const actions = document.createElement('div');
     actions.className = 'card-actions';
@@ -245,6 +250,7 @@ function hydrateForms() {
   document.getElementById('set-rar').value = s.rarCostEur ?? 250;
   document.getElementById('set-prep').value = s.prepCostEur ?? 300;
   document.getElementById('set-poll').value = s.pollMinutes ?? 3;
+  document.getElementById('set-extrapages').value = s.extraPages ?? 2;
   document.getElementById('set-autorefresh').checked = Boolean(s.autoRefreshActiveTab);
   document.getElementById('set-paused').checked = Boolean(s.scannerPaused);
   document.getElementById('set-tg-enabled').checked = Boolean(s.telegramEnabled);
@@ -319,6 +325,7 @@ document.getElementById('settings-form').addEventListener('submit', async (e) =>
     rarCostEur: Number(document.getElementById('set-rar').value) || 0,
     prepCostEur: Number(document.getElementById('set-prep').value) || 0,
     pollMinutes: Math.max(1, Number(document.getElementById('set-poll').value) || 3),
+    extraPages: Math.min(5, Math.max(0, Number(document.getElementById('set-extrapages').value) || 0)),
     autoRefreshActiveTab: document.getElementById('set-autorefresh').checked,
     scannerPaused: document.getElementById('set-paused').checked,
     telegramEnabled: document.getElementById('set-tg-enabled').checked,

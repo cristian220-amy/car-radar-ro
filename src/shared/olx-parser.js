@@ -1,8 +1,11 @@
 /**
- * Zero-dependency parser for OLX.ro car search pages and listing detail pages.
+ * Zero-dependency parser for OLX.ro search pages and listing detail pages,
+ * hardened with battle-tested DOM selectors from olx-masini-filtru.
  */
 
 import { normalizeListing } from './schema.js';
+
+const NOW_YEAR = new Date().getFullYear();
 
 const BOT_CHALLENGE_PATTERNS = [
   'geo.captcha-delivery.com',
@@ -10,6 +13,20 @@ const BOT_CHALLENGE_PATTERNS = [
   'cf-browser-verification',
   'verify you are human',
   'access denied'
+];
+
+const DEALER_HINTS = [
+  /\bdealer\b/i, /\bshowroom\b/i, /\bauto\s?rulate\b/i, /\bparc auto\b/i,
+  /\bleasing\b/i, /\btva\s+(deductibil|inclus)\b/i, /\bgaran[tț]ie\b/i,
+  /\bbuy\s?back\b/i, /\bfinan[tț]are\b/i, /\brate\s+fixe\b/i, /\bstoc\b/i
+];
+
+const DETAIL_SPEC_LABELS = [
+  ['fuel', /^combustibil$/i],
+  ['engineCc', /^capacitate\s+motor$/i],
+  ['gearbox', /^cutie\s+de\s+viteze$/i],
+  ['enginePower', /^putere$/i],
+  ['modelParam', /^model$/i]
 ];
 
 /**
@@ -24,6 +41,24 @@ export function detectBotChallenge(htmlOrText) {
 }
 
 /**
+ * Detect seller type ("dealer" | "private" | null) from card/detail text.
+ * @param {string} text
+ * @returns {'dealer'|'private'|null}
+ */
+export function detectSellerFromText(text) {
+  const lower = String(text || '').toLowerCase();
+  if (/\bfirm[aă]\b/.test(lower)) return 'dealer';
+  if (/\bprivat\b|persoan[aă] fizic[aă]/.test(lower)) return 'private';
+  let score = 0;
+  for (const rx of DEALER_HINTS) {
+    if (rx.test(lower)) score += 1;
+  }
+  if (score >= 2) return 'dealer';
+  if (/\bproprietar\b/.test(lower)) return 'private';
+  return null;
+}
+
+/**
  * Parse a human price string from OLX (e.g. "12 500 €", "45.000 lei", "8 900 EUR Negociabil").
  * @param {string} text
  * @returns {{price: number|null, currency: string, negotiable: boolean}}
@@ -33,7 +68,7 @@ export function parsePriceText(text) {
   const negotiable = /negociabil/i.test(raw);
   const isLei = /\b(lei|ron)\b/i.test(raw);
   const currency = isLei ? 'RON' : 'EUR';
-  const match = raw.match(/(\d[\d\s.,]{0,12})/);
+  const match = raw.match(/(\d[\d\s.\u00a0]*\d|\d)/);
   if (!match) {
     return { price: null, currency, negotiable };
   }
@@ -47,32 +82,98 @@ export function parsePriceText(text) {
 }
 
 /**
- * Extract year and mileage (km) from OLX card subtitle or specs text (e.g. "2018 - 172 000 km").
+ * Extract year and mileage (km) cleanly, preventing adjacent year+km concatenation bugs.
  * @param {string} text
  * @returns {{year: number|null, mileageKm: number|null}}
  */
 export function parseYearAndMileage(text) {
   const raw = String(text || '');
-  const yearMatch = raw.match(/\b(19[89]\d|20[0-3]\d)\b/);
-  const withoutYear = yearMatch ? raw.replace(yearMatch[0], ' ') : raw;
-  const kmMatch = withoutYear.match(/\b(\d{1,3}(?:[\s.]\d{3})+|\d{1,6})\s*km\b/i);
-  const year = yearMatch ? Number.parseInt(yearMatch[1], 10) : null;
-  const mileageKm = kmMatch ? Number.parseInt(kmMatch[1].replace(/[^\d]/g, ''), 10) : null;
-  return {
-    year: Number.isFinite(year) ? year : null,
-    mileageKm: Number.isFinite(mileageKm) ? mileageKm : null
+
+  const readKm = (src) => {
+    const m = src.match(/\b(\d{1,3}(?:[\s.\u00a0]\d{3})+|\d{1,6})\s*km\b/i);
+    if (!m) return null;
+    const km = Number.parseInt(m[1].replace(/[^\d]/g, ''), 10);
+    return Number.isFinite(km) && km > 0 && km <= 1000000 ? km : null;
   };
+
+  const withoutYear = raw.replace(/\b(19[89]\d|20[0-5]\d)\b/g, ' ');
+  let mileageKm = readKm(withoutYear);
+  if (mileageKm === null) {
+    mileageKm = readKm(raw);
+  }
+
+  const withoutKm = raw.replace(/\b(\d{1,3}(?:[\s.\u00a0]\d{3})+|\d{1,6})\s*km\b/gi, ' ');
+  const yearMatches = withoutKm.match(/\b(19[89]\d|20[0-5]\d)\b/g) || [];
+  let year = null;
+  for (const candidate of yearMatches) {
+    const n = Number.parseInt(candidate, 10);
+    if (n >= 1980 && n <= NOW_YEAR + 1) {
+      year = n;
+      break;
+    }
+  }
+
+  return { year, mileageKm };
 }
 
 /**
- * Extract listing ID from an OLX URL (e.g. "...-ID1a2b3c.html").
+ * Extract year and mileage directly from small OLX leaf elements (avoids full-card concatenation).
+ * @param {Element} card
+ * @returns {{year: number|null, mileageKm: number|null}}
+ */
+export function parseLeafCardParams(card) {
+  const out = { year: null, mileageKm: null };
+  if (!card || typeof card.querySelectorAll !== 'function') return out;
+
+  const clean = (el) => (el.textContent || '').replace(/\s+/g, ' ').trim();
+  const validYear = (n) => n >= 1980 && n <= NOW_YEAR + 1;
+  const validKm = (n) => Number.isFinite(n) && n > 0 && n <= 1000000;
+  const toNum = (str) => Number.parseInt(String(str).replace(/[^\d]/g, ''), 10);
+
+  const els = card.querySelectorAll('span, p, div, li');
+  for (const el of els) {
+    const t = clean(el);
+    if (!t || t.length > 40) continue;
+    const m = t.match(/^(\d{4})\s*[-–·]?\s*([\d.\s\u00a0]+)\s*km$/i);
+    if (!m) continue;
+    const y = Number.parseInt(m[1], 10);
+    const k = toNum(m[2]);
+    if (validYear(y)) out.year = y;
+    if (validKm(k)) out.mileageKm = k;
+    if (out.year !== null || out.mileageKm !== null) return out;
+  }
+
+  for (const el of els) {
+    const t = clean(el);
+    if (!t || t.length > 40) continue;
+    if (out.mileageKm === null) {
+      const mk = t.match(/^([\d.\s\u00a0]+)\s*km$/i);
+      if (mk) {
+        const k = toNum(mk[1]);
+        if (validKm(k)) out.mileageKm = k;
+      }
+    }
+    if (out.year === null) {
+      const my = t.match(/^(19[89]\d|20[0-5]\d)$/);
+      if (my) {
+        const y = Number.parseInt(my[1], 10);
+        if (validYear(y)) out.year = y;
+      }
+    }
+    if (out.year !== null && out.mileageKm !== null) break;
+  }
+  return out;
+}
+
+/**
+ * Extract stable listing ID from an OLX URL (e.g. "...-ID1a2b3c.html" -> "ID1A2B3C").
  * @param {string} url
  * @returns {string}
  */
 export function extractOlxIdFromUrl(url) {
   const clean = String(url || '').split('?')[0];
-  const idMatch = clean.match(/ID([a-zA-Z0-9]+)\.html$/i);
-  if (idMatch) return idMatch[1];
+  const idMatch = clean.match(/-(ID[a-zA-Z0-9]+)\.html$/i);
+  if (idMatch) return idMatch[1].toUpperCase();
   return clean.replace(/[^a-zA-Z0-9]/g, '').slice(-16) || '';
 }
 
@@ -82,22 +183,61 @@ function normalizeUrl(href) {
   return `https://www.olx.ro${href.startsWith('/') ? '' : '/'}${href}`.split('?')[0];
 }
 
-function findListingsArray(node, depth = 0) {
-  if (!node || typeof node !== 'object' || depth > 7) return null;
-  if (Array.isArray(node)) {
-    const looksLikeAds = node.length > 0 && node.some((item) => item && typeof item === 'object' && item.title && (item.url || item.id));
-    return looksLikeAds ? node : null;
-  }
-  for (const key of ['ads', 'listings', 'items', 'data']) {
-    if (key in node) {
-      const found = findListingsArray(node[key], depth + 1);
-      if (found) return found;
+function looksLikeAd(obj) {
+  return Boolean(
+    obj &&
+    typeof obj === 'object' &&
+    !Array.isArray(obj) &&
+    (typeof obj.id === 'number' || typeof obj.id === 'string') &&
+    typeof obj.title === 'string' &&
+    Array.isArray(obj.params)
+  );
+}
+
+function findAdObjectsInState(root) {
+  const out = [];
+  if (!root || typeof root !== 'object') return out;
+  const seen = new Set();
+  const stack = [root];
+  let guard = 0;
+
+  while (stack.length && guard++ < 250000) {
+    const node = stack.pop();
+    if (!node || typeof node !== 'object' || seen.has(node)) continue;
+    seen.add(node);
+    if (Array.isArray(node)) {
+      for (const item of node) stack.push(item);
+      continue;
     }
+    if (looksLikeAd(node)) {
+      out.push(node);
+      continue;
+    }
+    for (const val of Object.values(node)) stack.push(val);
   }
-  for (const value of Object.values(node)) {
-    if (value && typeof value === 'object') {
-      const found = findListingsArray(value, depth + 1);
-      if (found) return found;
+  return out;
+}
+
+function firstInt(str) {
+  if (str == null) return null;
+  const m = String(str).replace(/[.\s\u00a0]/g, '').match(/\d+/);
+  if (!m) return null;
+  const n = Number.parseInt(m[0], 10);
+  return Number.isFinite(n) ? n : null;
+}
+
+function paramValue(ad, keys) {
+  if (!Array.isArray(ad.params)) return null;
+  for (const p of ad.params) {
+    if (!p) continue;
+    const k = String(p.key || p.name || '').toLowerCase();
+    if (!keys.includes(k)) continue;
+    const v = p.value;
+    if (v == null) continue;
+    if (typeof v === 'string' || typeof v === 'number') return String(v);
+    if (typeof v === 'object') {
+      const got = v.label ?? v.key ?? v.value;
+      if (got != null) return String(got);
     }
   }
   return null;
@@ -123,8 +263,8 @@ export function parsePrerenderedState(html, eurRateRon = 5.0) {
     try {
       const rawJson = match[1].trim().startsWith('"') ? JSON.parse(match[1].trim()) : match[1].trim();
       const parsed = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;
-      const ads = findListingsArray(parsed);
-      if (!ads) continue;
+      const ads = findAdObjectsInState(parsed);
+      if (ads.length === 0) continue;
       return ads.map((ad) => mapOlxStateItem(ad, eurRateRon)).filter((x) => x.id && x.title);
     } catch {
       continue;
@@ -134,48 +274,46 @@ export function parsePrerenderedState(html, eurRateRon = 5.0) {
 }
 
 function mapOlxStateItem(ad, eurRateRon) {
-  const params = Array.isArray(ad.params) ? ad.params : [];
-  const paramMap = new Map();
-  for (const p of params) {
-    const k = String(p.key || p.name || '').toLowerCase();
-    const val = p.value?.label ?? p.value?.key ?? p.value ?? '';
-    paramMap.set(k, String(val));
-  }
-
   const regularPrice = ad.price?.regularPrice ?? ad.price ?? {};
   const amount = typeof regularPrice.value === 'number'
     ? regularPrice.value
     : parsePriceText(regularPrice.formatted || '').price;
   const currency = regularPrice.currency || (String(regularPrice.formatted || '').toLowerCase().includes('lei') ? 'RON' : 'EUR');
 
-  const yearRaw = paramMap.get('year') || paramMap.get('an de fabricatie') || '';
-  const mileageRaw = paramMap.get('milage') || paramMap.get('mileage') || paramMap.get('rulaj') || '';
-  const parsedMeta = parseYearAndMileage(`${ad.title || ''} ${yearRaw} ${mileageRaw}`);
+  const year = firstInt(paramValue(ad, ['year', 'an', 'an_fabricatie', 'an de fabricatie']));
+  const mileageKm = firstInt(paramValue(ad, ['rulaj_pana', 'mileage', 'milage', 'rulaj']));
+  const parsedFallback = parseYearAndMileage(ad.title || '');
 
-  const city = ad.location?.city?.name || '';
+  const city = ad.location?.city?.name || ad.location?.cityName || '';
   const region = ad.location?.region?.name || '';
   const location = [city, region].filter(Boolean).join(', ');
   const firstPhoto = Array.isArray(ad.photos) && ad.photos[0]?.link
     ? ad.photos[0].link.replace('{width}', '640').replace('{height}', '480').replace('{quality}', '80')
     : '';
 
-  const url = normalizeUrl(ad.url || '');
+  const url = normalizeUrl(ad.url || ad.offer?.url || '');
+  const id = extractOlxIdFromUrl(url) || (ad.id != null ? `OLX:${ad.id}` : '');
+
   return normalizeListing({
-    id: ad.id || extractOlxIdFromUrl(url),
+    id,
     title: ad.title,
     description: ad.description || '',
     price: amount,
     currency,
     negotiable: Boolean(ad.price?.negotiable),
-    year: parsedMeta.year,
-    mileageKm: parsedMeta.mileageKm,
-    fuel: paramMap.get('petrol') || paramMap.get('combustibil') || null,
-    transmission: paramMap.get('gearbox') || paramMap.get('cutie de viteze') || null,
+    year: year && year >= 1980 && year <= NOW_YEAR + 1 ? year : parsedFallback.year,
+    mileageKm: mileageKm && mileageKm > 0 && mileageKm <= 1000000 ? mileageKm : parsedFallback.mileageKm,
+    fuel: paramValue(ad, ['petrol', 'fuel', 'combustibil']),
+    transmission: paramValue(ad, ['gearbox', 'cutie', 'cutie de viteze', 'transmission']),
+    engineCc: firstInt(paramValue(ad, ['enginesize', 'engine_size', 'capacitate'])),
+    enginePower: firstInt(paramValue(ad, ['engine_power', 'power', 'putere'])),
+    modelParam: paramValue(ad, ['model']) || '',
     location,
     url,
     imageUrl: firstPhoto,
     sellerName: ad.user?.name || '',
     isBusiness: Boolean(ad.isBusiness),
+    sellerType: ad.isBusiness ? 'dealer' : detectSellerFromText(`${ad.title || ''} ${ad.description || ''}`),
     postedAt: ad.createdTime || ad.lastRefreshTime
   }, eurRateRon);
 }
@@ -188,26 +326,37 @@ function mapOlxStateItem(ad, eurRateRon) {
  */
 export function parseOlxDomCards(doc, eurRateRon = 5.0) {
   if (!doc || typeof doc.querySelectorAll !== 'function') return [];
-  const cards = Array.from(doc.querySelectorAll('[data-cy="l-card"]'));
-  const results = [];
+  const selectors = ['div[data-cy="l-card"]', '[data-testid="l-card"]', 'div[data-cy="ad-card"]'];
+  let cards = [];
+  for (const sel of selectors) {
+    const found = doc.querySelectorAll(sel);
+    if (found.length > 0) {
+      cards = Array.from(found);
+      break;
+    }
+  }
 
+  const results = [];
   for (const card of cards) {
     const linkEl = card.querySelector('a[href*="/d/oferta/"], a[href]');
     if (!linkEl) continue;
     const url = normalizeUrl(linkEl.getAttribute('href') || '');
     if (!url.includes('/d/oferta/')) continue;
 
-    const titleEl = card.querySelector('h4, h6, [data-cy="ad-card-title"] h6, [data-cy="ad-card-title"] h4');
+    const titleEl = card.querySelector('[data-cy="ad-card-title"] h4, h4, h6');
     const title = (titleEl?.textContent || linkEl.textContent || '').trim();
-    const priceEl = card.querySelector('[data-testid="ad-price"]');
+    const priceEl = card.querySelector('[data-testid="ad-price"], [data-cy="ad-price"]');
     const priceParsed = parsePriceText(priceEl?.textContent || '');
     const locDateEl = card.querySelector('[data-testid="location-date"]');
     const locRaw = (locDateEl?.textContent || '').split(' - ')[0].trim();
 
-    const metaText = Array.from(card.querySelectorAll('span, p'))
-      .map((el) => el.textContent || '')
-      .join(' ');
-    const { year, mileageKm } = parseYearAndMileage(`${title} ${metaText}`);
+    const leafParams = parseLeafCardParams(card);
+    const fullText = card.textContent || '';
+    const fallbackParams = parseYearAndMileage(`${title} ${fullText}`);
+    const year = leafParams.year ?? fallbackParams.year;
+    const mileageKm = leafParams.mileageKm ?? fallbackParams.mileageKm;
+    const sellerType = detectSellerFromText(fullText);
+
     const imgEl = card.querySelector('img');
     const imageUrl = imgEl?.getAttribute('src') || '';
 
@@ -221,10 +370,52 @@ export function parseOlxDomCards(doc, eurRateRon = 5.0) {
       mileageKm,
       location: locRaw,
       url,
-      imageUrl
+      imageUrl,
+      sellerType,
+      isBusiness: sellerType === 'dealer'
     }, eurRateRon));
   }
   return results;
+}
+
+/**
+ * Extract human-readable spec rows from an OLX listing detail DOM.
+ * @param {Document} doc
+ * @returns {object}
+ */
+export function parseDetailSpecsFromDom(doc) {
+  const out = {};
+  if (!doc || typeof doc.querySelectorAll !== 'function') return out;
+
+  const nodes = doc.querySelectorAll('p, li, span, div');
+  for (const el of nodes) {
+    const t = (el.textContent || '').trim();
+    if (!t || t.length > 60) continue;
+    const sep = t.indexOf(':');
+    if (sep <= 0) continue;
+    const label = t.slice(0, sep).trim();
+    const value = t.slice(sep + 1).trim();
+    if (!value) continue;
+    for (const [key, rx] of DETAIL_SPEC_LABELS) {
+      if (!out[key] && rx.test(label)) out[key] = value;
+    }
+  }
+
+  if (Object.keys(out).length === 0) {
+    for (const el of nodes) {
+      const t = (el.textContent || '').trim();
+      if (!t || t.length > 30) continue;
+      for (const [key, rx] of DETAIL_SPEC_LABELS) {
+        if (out[key] || !rx.test(t)) continue;
+        const nextVal = (el.nextElementSibling?.textContent || '').trim();
+        if (nextVal && nextVal.length < 40) out[key] = nextVal;
+      }
+    }
+  }
+
+  if (out.engineCc) out.engineCc = firstInt(out.engineCc);
+  if (out.enginePower) out.enginePower = firstInt(out.enginePower);
+  return out;
 }
 
 /**
@@ -245,7 +436,9 @@ export function parseOlxDetailPage(doc, pageUrl, eurRateRon = 5.0) {
   const priceParsed = parsePriceText(priceEl?.textContent || '');
   const fullBodyText = doc.body?.textContent || '';
   const { year, mileageKm } = parseYearAndMileage(`${title} ${fullBodyText}`);
+  const specs = parseDetailSpecsFromDom(doc);
   const vinMatch = fullBodyText.match(/\b([A-HJ-NPR-Z0-9]{17})\b/);
+  const sellerType = detectSellerFromText(fullBodyText);
 
   return normalizeListing({
     id: extractOlxIdFromUrl(pageUrl),
@@ -256,6 +449,13 @@ export function parseOlxDetailPage(doc, pageUrl, eurRateRon = 5.0) {
     negotiable: priceParsed.negotiable,
     year,
     mileageKm,
+    fuel: specs.fuel || null,
+    transmission: specs.gearbox || null,
+    engineCc: specs.engineCc || null,
+    enginePower: specs.enginePower || null,
+    modelParam: specs.modelParam || '',
+    sellerType,
+    isBusiness: sellerType === 'dealer',
     url: normalizeUrl(pageUrl),
     vin: vinMatch ? vinMatch[1] : ''
   }, eurRateRon);
