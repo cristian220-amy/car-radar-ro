@@ -1,7 +1,16 @@
 import { LEAD_STATUSES } from '../shared/schema.js';
+import {
+  assignListingGeneration,
+  fetchAmbiguousListings,
+  fetchMarketSummary,
+  fetchTrackedModels,
+  upsertMarketListings
+} from '../shared/supabase-client.js';
+import { prepareTrackedSupabaseRows, STARTER_TRACKED_MODELS } from '../shared/tracked-models.js';
 
 let currentState = null;
 let activeFilter = 'passing';
+let cachedTrackedModels = [];
 
 function safeHref(url) {
   try {
@@ -276,12 +285,206 @@ function hydrateForms() {
   document.getElementById('set-tg-enabled').checked = Boolean(s.telegramEnabled);
   document.getElementById('set-tg-token').value = s.telegramBotToken || '';
   document.getElementById('set-tg-chat').value = s.telegramChatId || '';
+  document.getElementById('set-sb-enabled').checked = Boolean(s.supabaseSyncEnabled);
+  document.getElementById('set-sb-url').value = s.supabaseUrl || '';
+  document.getElementById('set-sb-key').value = s.supabaseAnonKey || '';
 
   document.getElementById('sidebar-status').textContent = s.scannerPaused ? 'Status: Pauză (CAPTCHA)' : 'Status: Activ';
   const last = currentState?.scanStats?.lastScanAt;
   document.getElementById('last-scan').textContent = last
     ? `Ultima scanare: ${new Date(last).toLocaleTimeString('ro-RO')}`
     : 'Ultima scanare: —';
+}
+
+function getSupabaseConfigFromState() {
+  const s = currentState?.settings || {};
+  const supabaseUrl = (document.getElementById('set-sb-url')?.value || s.supabaseUrl || '').trim();
+  const supabaseAnonKey = (document.getElementById('set-sb-key')?.value || s.supabaseAnonKey || '').trim();
+  if (!supabaseUrl || !supabaseAnonKey) return null;
+  return { supabaseUrl, supabaseAnonKey };
+}
+
+function renderTrackedModelsGrid(models, summaries) {
+  const grid = document.getElementById('db-models-grid');
+  grid.replaceChildren();
+
+  const summaryMap = new Map();
+  for (const row of summaries || []) {
+    summaryMap.set(`${row.brand}|${row.model}|${row.generation}`.toLowerCase(), row);
+  }
+
+  if (!models || models.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'muted';
+    empty.textContent = 'Nu există modele active în tabelul tracked_models.';
+    grid.appendChild(empty);
+    return;
+  }
+
+  for (const m of models) {
+    const key = `${m.brand}|${m.model}|${m.generation}`.toLowerCase();
+    const stat = summaryMap.get(key);
+
+    const card = document.createElement('article');
+    card.className = 'card';
+
+    const top = document.createElement('div');
+    top.className = 'card-top';
+    const title = document.createElement('strong');
+    title.textContent = `${m.brand} ${m.generation}`;
+    const tag = document.createElement('span');
+    tag.className = stat?.sample_size >= 5 ? 'tag good' : 'tag neutral';
+    tag.textContent = `${stat?.sample_size || 0} anunțuri`;
+    top.append(title, tag);
+
+    const range = document.createElement('p');
+    range.className = 'muted';
+    range.textContent = `Ani: ${m.year_from}–${m.year_to} • Buget max: ${Number(m.max_price_eur || 20000).toLocaleString('ro-RO')} €`;
+
+    const metrics = document.createElement('div');
+    metrics.className = 'db-metrics';
+    if (stat?.median_eur) {
+      const mMed = document.createElement('span');
+      mMed.className = 'db-metric';
+      mMed.textContent = `Mediană: ${stat.median_eur.toLocaleString('ro-RO')} €`;
+      const mRange = document.createElement('span');
+      mRange.className = 'db-metric';
+      mRange.textContent = `P25–P75: ${stat.p25_eur?.toLocaleString('ro-RO') ?? '?'}–${stat.p75_eur?.toLocaleString('ro-RO') ?? '?'} €`;
+      const mMean = document.createElement('span');
+      mMean.className = 'db-metric';
+      mMean.textContent = `Medie: ${stat.mean_eur?.toLocaleString('ro-RO') ?? '?'} €`;
+      metrics.append(mMed, mRange, mMean);
+    } else {
+      const mEmpty = document.createElement('span');
+      mEmpty.className = 'muted';
+      mEmpty.textContent = 'Încă nu sunt date în ultimele 45 zile. Deschide căutarea OLX pentru a colecta.';
+      metrics.appendChild(mEmpty);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'card-actions';
+    if (m.olx_search_url) {
+      const openOlx = document.createElement('a');
+      openOlx.className = 'btn primary';
+      openOlx.href = safeHref(m.olx_search_url);
+      openOlx.target = '_blank';
+      openOlx.rel = 'noopener noreferrer';
+      openOlx.textContent = 'Colectează de pe OLX';
+      actions.appendChild(openOlx);
+    }
+
+    card.append(top, range, metrics, actions);
+    grid.appendChild(card);
+  }
+}
+
+function renderAmbiguousQueue(items, config) {
+  const list = document.getElementById('db-ambiguous-list');
+  list.replaceChildren();
+
+  if (!items || items.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'muted';
+    empty.textContent = '✓ Niciun anunț ambiguu de rezolvat momentan.';
+    list.appendChild(empty);
+    return;
+  }
+
+  for (const row of items) {
+    const box = document.createElement('div');
+    box.className = 'ambiguous-row';
+
+    const info = document.createElement('div');
+    const title = document.createElement('strong');
+    title.textContent = `${row.title} (${row.price_eur ? `${row.price_eur.toLocaleString('ro-RO')} €` : 'Preț N/A'})`;
+    const meta = document.createElement('p');
+    meta.className = 'muted';
+    meta.textContent = [
+      row.year ? `An ${row.year}` : null,
+      row.mileage_km ? `${row.mileage_km.toLocaleString('ro-RO')} km` : null,
+      row.brand && row.model ? `${row.brand} ${row.model}` : null
+    ].filter(Boolean).join(' • ');
+    info.append(title, meta);
+
+    const actions = document.createElement('div');
+    actions.className = 'row-actions';
+
+    const link = document.createElement('a');
+    link.className = 'btn secondary';
+    link.href = safeHref(row.url);
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = 'Vezi OLX';
+    actions.appendChild(link);
+
+    const candidates = Array.isArray(row.candidate_generations) ? row.candidate_generations : [];
+    for (const gen of candidates) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn primary';
+      btn.textContent = `Este ${gen}`;
+      btn.onclick = async () => {
+        btn.disabled = true;
+        btn.textContent = 'Salvez...';
+        const matchedModel = cachedTrackedModels.find(
+          (m) =>
+            m.brand?.toLowerCase() === row.brand?.toLowerCase() &&
+            m.model?.toLowerCase() === row.model?.toLowerCase() &&
+            m.generation === gen
+        );
+        try {
+          await assignListingGeneration(config, row.id, gen, matchedModel?.id || null);
+          await loadSupabaseDatabase();
+        } catch (err) {
+          document.getElementById('db-status').textContent = `Eroare la atribuire: ${err.message}`;
+          btn.disabled = false;
+          btn.textContent = `Este ${gen}`;
+        }
+      };
+      actions.appendChild(btn);
+    }
+
+    box.append(info, actions);
+    list.appendChild(box);
+  }
+}
+
+async function loadSupabaseDatabase() {
+  const statusEl = document.getElementById('db-status');
+  const config = getSupabaseConfigFromState();
+  if (!config) {
+    statusEl.textContent = 'Configurează Supabase URL și Anon Key în tab-ul „Setări & Integrări” și apasă „Salvează Setările”.';
+    renderTrackedModelsGrid(
+      STARTER_TRACKED_MODELS.map((m) => ({
+        brand: m.brand,
+        model: m.model,
+        generation: m.generation,
+        year_from: m.yearFrom,
+        year_to: m.yearTo,
+        max_price_eur: m.maxPriceEur,
+        olx_search_url: m.olxSearchUrl
+      })),
+      []
+    );
+    document.getElementById('db-ambiguous-list').replaceChildren();
+    return;
+  }
+
+  statusEl.textContent = 'Se încarcă modelele, medianele și coada de review din Supabase...';
+  try {
+    const [models, summaries, ambiguous] = await Promise.all([
+      fetchTrackedModels(config),
+      fetchMarketSummary(config),
+      fetchAmbiguousListings(config, 50)
+    ]);
+    cachedTrackedModels = Array.isArray(models) ? models : [];
+    renderTrackedModelsGrid(cachedTrackedModels, summaries);
+    renderAmbiguousQueue(ambiguous, config);
+    const totalListings = (summaries || []).reduce((acc, s) => acc + (Number(s.sample_size) || 0), 0);
+    statusEl.textContent = `✓ Conectat la Supabase • ${cachedTrackedModels.length} modele urmărite • ${totalListings} anunțuri valide în ultimele 45 zile • ${(ambiguous || []).length} ambigue de verificat.`;
+  } catch (err) {
+    statusEl.textContent = `Eroare Supabase: ${err.message}`;
+  }
 }
 
 async function loadState() {
@@ -300,6 +503,9 @@ document.querySelectorAll('.nav-btn').forEach((btn) => {
     document.querySelectorAll('.tab').forEach((t) => t.classList.remove('active'));
     btn.classList.add('active');
     document.getElementById(`tab-${btn.dataset.tab}`).classList.add('active');
+    if (btn.dataset.tab === 'database') {
+      loadSupabaseDatabase();
+    }
   });
 });
 
@@ -352,11 +558,59 @@ document.getElementById('settings-form').addEventListener('submit', async (e) =>
     scannerPaused: document.getElementById('set-paused').checked,
     telegramEnabled: document.getElementById('set-tg-enabled').checked,
     telegramBotToken: document.getElementById('set-tg-token').value.trim(),
-    telegramChatId: document.getElementById('set-tg-chat').value.trim()
+    telegramChatId: document.getElementById('set-tg-chat').value.trim(),
+    supabaseSyncEnabled: document.getElementById('set-sb-enabled').checked,
+    supabaseUrl: document.getElementById('set-sb-url').value.trim(),
+    supabaseAnonKey: document.getElementById('set-sb-key').value.trim()
   };
   await chrome.runtime.sendMessage({ type: 'SAVE_SETTINGS', settings });
   document.getElementById('set-status').textContent = '✓ Setări salvate!';
   await loadState();
+});
+
+document.getElementById('sb-test-btn').addEventListener('click', async () => {
+  const statusEl = document.getElementById('set-status');
+  const config = getSupabaseConfigFromState();
+  if (!config) {
+    statusEl.textContent = 'Completează Supabase Project URL și Anon Key înainte de test.';
+    return;
+  }
+  statusEl.textContent = 'Testez conexiunea Supabase...';
+  try {
+    const models = await fetchTrackedModels(config);
+    cachedTrackedModels = Array.isArray(models) ? models : [];
+    statusEl.textContent = `✓ Conectat la Supabase! (${cachedTrackedModels.length} modele active găsite)`;
+  } catch (err) {
+    statusEl.textContent = `Eroare Supabase: ${err.message}`;
+  }
+});
+
+document.getElementById('db-refresh-btn').addEventListener('click', () => {
+  loadSupabaseDatabase();
+});
+
+document.getElementById('db-sync-local-btn').addEventListener('click', async () => {
+  const statusEl = document.getElementById('db-status');
+  const config = getSupabaseConfigFromState();
+  if (!config) {
+    statusEl.textContent = 'Configurează Supabase în „Setări & Integrări” înainte de sincronizare.';
+    return;
+  }
+  statusEl.textContent = 'Sincronizez anunțurile locale compatibile cu modelele urmărite...';
+  try {
+    const models = cachedTrackedModels.length > 0 ? cachedTrackedModels : await fetchTrackedModels(config);
+    const localItems = Object.values(currentState?.listingsById || {});
+    const rows = prepareTrackedSupabaseRows(localItems, models);
+    if (rows.length === 0) {
+      statusEl.textContent = 'Nu există anunțuri locale care să se potrivească modelelor urmărite. Deschide o căutare OLX mai jos.';
+      return;
+    }
+    await upsertMarketListings(config, rows);
+    statusEl.textContent = `✓ Sincronizate ${rows.length} anunțuri în Supabase! Reîncarc sumarul...`;
+    await loadSupabaseDatabase();
+  } catch (err) {
+    statusEl.textContent = `Eroare la sincronizare: ${err.message}`;
+  }
 });
 
 document.getElementById('tg-test-btn').addEventListener('click', async () => {

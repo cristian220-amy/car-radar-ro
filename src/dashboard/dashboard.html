@@ -16,9 +16,10 @@
     </div>
     <nav class="nav">
       <button class="nav-btn active" data-tab="feed">Feed Oferte</button>
+      <button class="nav-btn" data-tab="database">Bază Date &amp; Modele</button>
       <button class="nav-btn" data-tab="buybox">Buy Box &amp; Filtre</button>
       <button class="nav-btn" data-tab="crm">Mini-CRM &amp; Profit</button>
-      <button class="nav-btn" data-tab="settings">Setări &amp; Telegram</button>
+      <button class="nav-btn" data-tab="settings">Setări &amp; Integrări</button>
     </nav>
     <div class="sidebar-footer">
       <div id="sidebar-status">Status: Activ</div>
@@ -54,6 +55,26 @@
       </div>
 
       <div id="feed-grid" class="grid"></div>
+    </section>
+
+    <section id="tab-database" class="tab">
+      <header class="page-head">
+        <div>
+          <h1>Bază Date Supabase &amp; Modele Urmărite</h1>
+          <p class="muted">Mediane live pe generații (ultimele 45 zile) și rezolvare 1-click pentru anii de suprapunere.</p>
+        </div>
+        <div class="row-actions">
+          <button type="button" id="db-refresh-btn" class="btn primary">Reîncarcă din Supabase</button>
+          <button type="button" id="db-sync-local-btn" class="btn secondary">Sincronizează anunțurile locale</button>
+        </div>
+      </header>
+      <p id="db-status" class="muted" style="margin-bottom: 16px;">Configurează Supabase în tab-ul „Setări &amp; Integrări” pentru a încărca datele.</p>
+
+      <h2 class="section-title">Modele urmărite &amp; Mediane piață</h2>
+      <div id="db-models-grid" class="grid" style="margin-bottom: 24px;"></div>
+
+      <h2 class="section-title">Generații ambigue (ani de suprapunere — necesită atribuire manuală)</h2>
+      <div id="db-ambiguous-list" class="crm-list"></div>
     </section>
 
     <section id="tab-buybox" class="tab">
@@ -161,6 +182,7 @@
           <label class="toggle"><input id="set-autorefresh" type="checkbox" /> Reîncarcă automat tab-ul OLX deschis la intervalul setat</label>
           <label class="toggle"><input id="set-paused" type="checkbox" /> Pune scanarea pe pauză (de ex. după un CAPTCHA)</label>
           <label class="toggle"><input id="set-tg-enabled" type="checkbox" /> Activează alerte instant pe Telegram Bot</label>
+          <label class="toggle"><input id="set-sb-enabled" type="checkbox" /> Activează sincronizarea automată în baza de date Supabase (Faza 1)</label>
         </div>
         <label>Telegram Bot Token
           <input id="set-tg-token" type="password" placeholder="123456:ABC-DEF..." />
@@ -168,8 +190,15 @@
         <label>Telegram Chat ID
           <input id="set-tg-chat" type="text" placeholder="ex: 987654321" />
         </label>
+        <label>Supabase Project URL
+          <input id="set-sb-url" type="url" placeholder="https://xxxxxxxx.supabase.co" />
+        </label>
+        <label>Supabase Anon / Publishable Key
+          <input id="set-sb-key" type="password" placeholder="eyJ... sau sb_publishable_..." />
+        </label>
         <div class="full row-actions">
           <button type="submit" class="btn primary">Salvează Setările</button>
+          <button type="button" id="sb-test-btn" class="btn secondary">Testează Supabase</button>
           <button type="button" id="tg-test-btn" class="btn secondary">Trimite Test Telegram</button>
           <button type="button" id="clear-data-btn" class="btn danger">Șterge anunțurile salvate</button>
           <span id="set-status" class="muted"></span>
