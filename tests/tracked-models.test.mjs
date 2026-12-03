@@ -3,13 +3,16 @@ import assert from 'node:assert/strict';
 import {
   STARTER_TRACKED_MODELS,
   extractRegistrationStatus,
+  prepareTrackedSupabaseRows,
   resolveTrackedGeneration,
   toSupabaseListingRow
 } from '../src/shared/tracked-models.js';
 import {
   assignListingGeneration,
   fetchGenerationComps,
+  fetchMarketSummary,
   fetchTrackedModels,
+  markTrackedModelPolled,
   upsertMarketListings
 } from '../src/shared/supabase-client.js';
 
@@ -159,11 +162,61 @@ test('supabase-client builds valid PostgREST requests for models, upsert, assign
   await upsertMarketListings(cfg, [{ id: 'olx:1', title: 'VW Golf 7' }], fakeFetch);
   await assignListingGeneration(cfg, 'olx:1', 'Golf 7', 'uuid-1', fakeFetch);
   await fetchGenerationComps(cfg, { brand: 'Volkswagen', model: 'Golf', generation: 'Golf 7', year: 2016 }, fakeFetch);
+  await fetchMarketSummary(cfg, fakeFetch);
+  await markTrackedModelPolled(cfg, 'uuid-1', fakeFetch);
 
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 6);
   assert.equal(calls[0].url, 'https://demo.supabase.co/rest/v1/tracked_models?is_active=eq.true&order=brand.asc,model.asc,year_from.asc');
   assert.equal(calls[1].url, 'https://demo.supabase.co/rest/v1/market_listings?on_conflict=id');
   assert.equal(calls[2].options.method, 'PATCH');
   assert.equal(calls[3].url, 'https://demo.supabase.co/rest/v1/rpc/compute_generation_comps');
+  assert.equal(calls[4].url, 'https://demo.supabase.co/rest/v1/v_generation_market_summary?order=brand.asc,model.asc,generation.asc');
+  assert.equal(calls[5].url, 'https://demo.supabase.co/rest/v1/tracked_models?id=eq.uuid-1');
   assert.equal(STARTER_TRACKED_MODELS.length, 6);
+});
+
+test('prepareTrackedSupabaseRows filters untracked/non-cars and merges duplicate listing details', () => {
+  const rows = prepareTrackedSupabaseRows([
+    {
+      id: '1001',
+      title: 'VW Golf 7 1.6 TDI',
+      priceEur: 8500,
+      year: 2015,
+      mileageKm: 195000,
+      url: 'https://www.olx.ro/d/oferta/golf-7-ID1001.html'
+    },
+    {
+      id: '1001',
+      title: 'VW Golf 7 1.6 TDI inmatriculat',
+      priceEur: 8500,
+      year: 2015,
+      mileageKm: 195000,
+      fuel: 'diesel',
+      transmission: 'manuala',
+      enginePower: 110,
+      url: 'https://www.olx.ro/d/oferta/golf-7-ID1001.html'
+    },
+    {
+      id: '1002',
+      title: 'Bancheta VW Golf 7 piele',
+      priceEur: 250,
+      notACar: true,
+      url: 'https://www.olx.ro/d/oferta/bancheta-ID1002.html'
+    },
+    {
+      id: '1003',
+      title: 'Audi A4 B8 2.0 TDI 2014',
+      priceEur: 10900,
+      year: 2014,
+      url: 'https://www.olx.ro/d/oferta/audi-ID1003.html'
+    }
+  ]);
+
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, 'olx:1001');
+  assert.equal(rows[0].generation, 'Golf 7');
+  assert.equal(rows[0].fuel, 'diesel');
+  assert.equal(rows[0].transmission, 'manuala');
+  assert.equal(rows[0].engine_power_hp, 110);
+  assert.equal(rows[0].registered, true);
 });

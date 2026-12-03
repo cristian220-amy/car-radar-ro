@@ -11,7 +11,8 @@
   ],
   "host_permissions": [
     "https://www.olx.ro/*",
-    "https://api.telegram.org/*"
+    "https://api.telegram.org/*",
+    "https://*.supabase.co/*"
   ],
   "background": {
     "service_worker": "src/background/service-worker.js",

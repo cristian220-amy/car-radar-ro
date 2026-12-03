@@ -352,3 +352,42 @@ export function toSupabaseListingRow(listing, trackedModels = STARTER_TRACKED_MO
     is_active: true
   };
 }
+
+/**
+ * Deduplicate and filter a batch of parsed listings to only curated tracked models
+ * ready for Supabase upsert. Excludes spare parts (notACar) and untracked vehicles.
+ *
+ * @param {object[]} listings
+ * @param {object[]} trackedModels
+ * @returns {object[]}
+ */
+export function prepareTrackedSupabaseRows(listings, trackedModels = STARTER_TRACKED_MODELS) {
+  const byId = new Map();
+  for (const raw of listings || []) {
+    if (!raw || !raw.id || !raw.url || raw.notACar) continue;
+    const resolved = resolveTrackedGeneration(raw, trackedModels);
+    if (!resolved.matched) continue;
+
+    const row = toSupabaseListingRow(raw, trackedModels);
+    if (row.is_junk && row.junk_reason.includes('not_a_car')) continue;
+
+    const prev = byId.get(row.id);
+    if (!prev) {
+      byId.set(row.id, row);
+    } else {
+      // Merge richer detail fields if the same listing appears both on search and detail
+      byId.set(row.id, {
+        ...prev,
+        ...row,
+        fuel: row.fuel || prev.fuel,
+        engine_cc: row.engine_cc ?? prev.engine_cc,
+        engine_power_hp: row.engine_power_hp ?? prev.engine_power_hp,
+        transmission: row.transmission || prev.transmission,
+        registered: row.registered ?? prev.registered,
+        mileage_km: row.mileage_km ?? prev.mileage_km,
+        year: row.year ?? prev.year
+      });
+    }
+  }
+  return Array.from(byId.values());
+}

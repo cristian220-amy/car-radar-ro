@@ -158,3 +158,37 @@ export async function fetchGenerationComps(config, query, fetchImpl = globalThis
   );
   return Array.isArray(data) ? data[0] || null : data;
 }
+
+/**
+ * Fetch aggregated 45-day market summaries per tracked generation.
+ * @param {{supabaseUrl: string, supabaseAnonKey: string}} config
+ * @param {typeof fetch} [fetchImpl]
+ * @returns {Promise<object[]>}
+ */
+export async function fetchMarketSummary(config, fetchImpl = globalThis.fetch) {
+  const { url, anonKey } = assertConfig(config);
+  const endpoint = `${url}/rest/v1/v_generation_market_summary?order=brand.asc,model.asc,generation.asc`;
+  return requestJson(endpoint, { method: 'GET', headers: buildHeaders(anonKey) }, fetchImpl);
+}
+
+/**
+ * Update last_polled_at timestamp for a tracked model after a scan cycle.
+ * @param {{supabaseUrl: string, supabaseAnonKey: string}} config
+ * @param {string} trackedModelId
+ * @param {typeof fetch} [fetchImpl]
+ * @returns {Promise<object[]>}
+ */
+export async function markTrackedModelPolled(config, trackedModelId, fetchImpl = globalThis.fetch) {
+  const { url, anonKey } = assertConfig(config);
+  const encodedId = encodeURIComponent(String(trackedModelId));
+  const endpoint = `${url}/rest/v1/tracked_models?id=eq.${encodedId}`;
+  return requestJson(
+    endpoint,
+    {
+      method: 'PATCH',
+      headers: buildHeaders(anonKey, { Prefer: 'return=representation' }),
+      body: JSON.stringify({ last_polled_at: new Date().toISOString() })
+    },
+    fetchImpl
+  );
+}

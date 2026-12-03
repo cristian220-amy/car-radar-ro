@@ -362,3 +362,16 @@ begin
     and m.generation_status in ('confirmed', 'inferred_by_year', 'manual');
 end;
 $$;
+
+-- 7. Permisiuni MVP pentru rolurile Supabase (anon / authenticated)
+-- Nota: In Faza 3 (SaaS public), activati RLS + politici pe baza de auth.uid().
+grant usage on schema public to anon, authenticated;
+grant select, insert, update on public.tracked_models to anon, authenticated;
+grant select, insert, update on public.market_listings to anon, authenticated;
+grant select, insert on public.listing_price_history to anon, authenticated;
+grant usage, select on sequence public.listing_price_history_id_seq to anon, authenticated;
+grant select on public.v_ambiguous_listings to anon, authenticated;
+grant select on public.v_generation_market_summary to anon, authenticated;
+grant execute on function public.compute_generation_comps(
+  text, text, text, integer, integer, text, text, integer, text
+) to anon, authenticated;

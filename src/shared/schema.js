@@ -23,6 +23,9 @@ export const DEFAULT_SETTINGS = {
   telegramBotToken: '',
   telegramChatId: '',
   telegramEnabled: false,
+  supabaseUrl: '',
+  supabaseAnonKey: '',
+  supabaseSyncEnabled: false,
   autoRefreshActiveTab: false,
   scannerPaused: false
 };

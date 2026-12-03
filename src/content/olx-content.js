@@ -6,13 +6,110 @@
 
 (async () => {
   const parser = await import(chrome.runtime.getURL('src/shared/olx-parser.js'));
+  const catalogMod = await import(chrome.runtime.getURL('src/shared/car-catalog.js'));
+  const trackedMod = await import(chrome.runtime.getURL('src/shared/tracked-models.js'));
+  const supabaseMod = await import(chrome.runtime.getURL('src/shared/supabase-client.js'));
 
   const BADGE_CLASS = 'carradar-ro-badge';
   const PANEL_ID = 'carradar-ro-detail-panel';
+  const SYNC_TOAST_ID = 'carradar-ro-sync-toast';
   const EXTRA_POOL_TTL_MS = 5 * 60 * 1000;
+  const TRACKED_MODELS_TTL_MS = 10 * 60 * 1000;
 
   let extraPoolCache = { baseUrl: null, pool: [], fetchedAt: 0 };
   let extraFetchInFlight = null;
+  let trackedModelsCache = { models: null, fetchedAt: 0, url: '' };
+  const syncedFingerprints = new Map();
+
+  function showSyncToast(text, isError = false) {
+    const existing = document.getElementById(SYNC_TOAST_ID);
+    if (existing) existing.remove();
+    const toast = document.createElement('div');
+    toast.id = SYNC_TOAST_ID;
+    toast.textContent = text;
+    Object.assign(toast.style, {
+      position: 'fixed',
+      bottom: '18px',
+      left: '18px',
+      zIndex: '99998',
+      padding: '8px 12px',
+      borderRadius: '10px',
+      fontSize: '12px',
+      fontWeight: '600',
+      fontFamily: 'system-ui, -apple-system, sans-serif',
+      backgroundColor: isError ? '#4c0519' : '#064e3b',
+      color: isError ? '#fecdd3' : '#a7f3d0',
+      border: `1px solid ${isError ? '#be123c' : '#10b981'}`,
+      boxShadow: '0 8px 24px rgba(0,0,0,0.35)'
+    });
+    document.body.appendChild(toast);
+    setTimeout(() => toast.remove(), 4500);
+  }
+
+  async function getCachedTrackedModels(config) {
+    const now = Date.now();
+    if (
+      trackedModelsCache.models &&
+      trackedModelsCache.url === config.supabaseUrl &&
+      now - trackedModelsCache.fetchedAt < TRACKED_MODELS_TTL_MS
+    ) {
+      return trackedModelsCache.models;
+    }
+    try {
+      const remote = await supabaseMod.fetchTrackedModels(config);
+      if (Array.isArray(remote) && remote.length > 0) {
+        trackedModelsCache = { models: remote, fetchedAt: now, url: config.supabaseUrl };
+        return remote;
+      }
+    } catch {
+      // Fallback safely to starter models if remote catalog fetch fails
+    }
+    return trackedMod.STARTER_TRACKED_MODELS;
+  }
+
+  async function syncListingsToSupabase(rawListings, settings) {
+    if (!settings?.supabaseSyncEnabled || !settings?.supabaseUrl || !settings?.supabaseAnonKey) {
+      return { synced: 0, ambiguous: 0 };
+    }
+    const config = {
+      supabaseUrl: settings.supabaseUrl,
+      supabaseAnonKey: settings.supabaseAnonKey
+    };
+    try {
+      const models = await getCachedTrackedModels(config);
+      const rows = trackedMod.prepareTrackedSupabaseRows(rawListings, models);
+      const pending = [];
+      for (const row of rows) {
+        const fp = [
+          row.price_eur,
+          row.year,
+          row.mileage_km,
+          row.fuel,
+          row.transmission,
+          row.engine_power_hp,
+          row.registered,
+          row.generation_status
+        ].join('|');
+        if (syncedFingerprints.get(row.id) !== fp) {
+          pending.push({ row, fp });
+        }
+      }
+      if (pending.length === 0) return { synced: 0, ambiguous: 0 };
+
+      const payload = pending.map((p) => p.row);
+      await supabaseMod.upsertMarketListings(config, payload);
+      for (const p of pending) {
+        syncedFingerprints.set(p.row.id, p.fp);
+      }
+      const ambiguousCount = payload.filter((r) => r.generation_status === 'ambiguous').length;
+      const ambTxt = ambiguousCount > 0 ? ` (${ambiguousCount} ambigue pt. review)` : '';
+      showSyncToast(`CarRadar DB: +${payload.length} anunțuri salvate în Supabase${ambTxt}`);
+      return { synced: payload.length, ambiguous: ambiguousCount };
+    } catch (err) {
+      showSyncToast(`CarRadar DB: eroare sync Supabase (${String(err.message || err).slice(0, 60)})`, true);
+      return { synced: 0, error: String(err.message || err) };
+    }
+  }
 
   function isChallengePage() {
     const bodyText = document.body?.innerText || '';
@@ -262,8 +359,9 @@
     if (isChallengePage()) return { ok: false, challenge: true };
 
     const stateRes = await chrome.runtime.sendMessage({ type: 'GET_STATE' });
-    const eurRate = stateRes?.settings?.eurRateRon || 5.0;
-    const extraPages = stateRes?.settings?.extraPages ?? 2;
+    const settings = stateRes?.settings || {};
+    const eurRate = settings.eurRateRon || 5.0;
+    const extraPages = settings.extraPages ?? 2;
     const url = window.location.href;
 
     if (url.includes('/d/oferta/')) {
@@ -273,7 +371,8 @@
       if (evalRes?.ok) {
         renderDetailPanel(detail, evalRes.evaluation, evalRes.comp);
       }
-      return { ok: true, mode: 'detail', count: 1 };
+      const dbSync = await syncListingsToSupabase([detail], settings);
+      return { ok: true, mode: 'detail', count: 1, dbSynced: dbSync.synced || 0 };
     }
 
     let listings = parser.parseOlxDomCards(document, eurRate);
@@ -294,8 +393,17 @@
       if (res?.ok && res.items) {
         injectSearchBadges(res.items);
       }
+      const inCarCategory = /\/autoturisme(\/|$)/i.test(window.location.pathname);
+      const markedForDb = catalogMod.markNonCars(listings.concat(extraPool), inCarCategory);
+      const dbSync = await syncListingsToSupabase(markedForDb, settings);
       ensureExtraPool(extraPages, eurRate);
-      return { ok: true, mode: 'search', count: listings.length, newLeads: res?.newLeads || 0 };
+      return {
+        ok: true,
+        mode: 'search',
+        count: listings.length,
+        newLeads: res?.newLeads || 0,
+        dbSynced: dbSync.synced || 0
+      };
     }
 
     return { ok: true, mode: 'search', count: 0 };
